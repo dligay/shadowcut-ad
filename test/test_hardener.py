@@ -124,3 +124,28 @@ def test_sources_filtering_restricts_paths_and_cuts():
     )
     assert len(budget_plan) == 1
     assert budget_plan[0]["remaining_paths_after_cut"] == 0
+
+
+def test_small_synthetic_graph_and_benchmark_no_keyerror():
+    for seed in (1, 7, 13, 42, 99):
+        g = generate_synthetic_ad_graph(
+            num_users=10,
+            num_groups=3,
+            num_computers=2,
+            extra_edges=0,
+            num_owned=2,
+            seed=seed,
+        )
+        owned = get_owned_nodes(g)
+        assert len(owned) <= 2
+        assert all(node in g.nodes() for node in owned)
+
+    rows = run_benchmark(
+        seeds=[42, 7, 13],
+        steps=2,
+        num_users=10,
+        num_groups=3,
+        num_computers=2,
+        extra_edges=0,
+    )
+    assert len(rows) == 3

@@ -65,7 +65,13 @@ def generate_synthetic_ad_graph(
     # Детерминированно помечаем начальные скомпрометированные узлы (owned=True)
     nx.set_node_attributes(g, False, "owned")
     if num_owned > 0:
-        candidates = users + computers
+        candidates = [
+            node
+            for node in g.nodes()
+            if node != target and (node.startswith("user_") or node.startswith("srv_"))
+        ]
+        if not candidates:
+            candidates = [node for node in g.nodes() if node != target]
         count = min(num_owned, len(candidates))
         for owned_node in rng.sample(candidates, count):
             g.nodes[owned_node]["owned"] = True
