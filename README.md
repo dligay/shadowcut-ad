@@ -1,14 +1,5 @@
 # ShadowCut-AD
 
-Graph-based optimization for Active Directory privilege escalation remediation.
-
-## Quickstart
-```bash
-pip install -r requirements.txt
-python src/hardener.py
-
-# ShadowCut-AD
-
 An interactive research workbench for analyzing privilege escalation attack paths in Active Directory graphs and optimizing remediation cost (`hits / cost`), featuring BloodHound JSON ingestion, budget-constrained hardening, cut visualization, multi-seed strategy benchmarking, and ML-based edge ranking.
 
 ## Key Features
@@ -47,23 +38,64 @@ shadowcut-ad/
 
 ## Setup & Usage
 
-1. Create and activate a virtual environment, then install dependencies:
+### Linux (Ubuntu / Debian)
+
+1. Install Python 3 and virtual environment tools if needed, then create and activate `.venv`:
+
+```bash
+sudo apt update && sudo apt install -y python3 python3-venv python3-pip
+git clone [https://github.com/dligay/shadowcut-ad.git](https://github.com/dligay/shadowcut-ad.git)
+cd shadowcut-ad
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+2. Run tests and start the Streamlit app:
+
+```bash
+python -m pytest -v
+streamlit run app.py
+```
+
+### macOS
+
+1. Ensure Python 3 is installed (via Homebrew or official installer), then create and activate `.venv`:
+
+```bash
+# Optional: brew install python
+git clone [https://github.com/dligay/shadowcut-ad.git](https://github.com/dligay/shadowcut-ad.git)
+cd shadowcut-ad
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+2. Run tests and start the Streamlit app:
+
+```bash
+python -m pytest -v
+streamlit run app.py
+```
+
+### Windows (CMD / PowerShell)
+
+1. Create and activate `.venv`, then install dependencies:
 
 ```cmd
+git clone [https://github.com/dligay/shadowcut-ad.git](https://github.com/dligay/shadowcut-ad.git)
+cd shadowcut-ad
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-2. Run the test suite:
+2. Run tests and start the Streamlit app:
 
 ```cmd
 python -m pytest -v
-```
-
-3. Launch the Streamlit app:
-
-```cmd
 streamlit run app.py
 ```
 
