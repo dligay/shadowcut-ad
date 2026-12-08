@@ -46,7 +46,7 @@ def render_ad_graph_figure(
     ax.set_facecolor("#0E1117")
 
     if sub_g.number_of_nodes() == 0:
-        ax.text(0.5, 0.5, "Пустой граф", color="white", ha="center", va="center")
+        ax.text(0.5, 0.5, "Empty Graph", color="white", ha="center", va="center")
         ax.axis("off")
         return fig
 
@@ -123,11 +123,12 @@ def render_ad_graph_figure(
     )
 
     ax.set_title(
-        "Топология графа AD (красный пунктир — разрывы, зелёный — owned entry nodes)",
+        "AD Attack Graph — Recommended Edge Cuts (Red Dashed) & Owned Entry Nodes (Green)",
         color="#E2E8F0",
-        fontsize=10,
-        pad=10,
+        fontsize=10.5,
+        pad=14,
     )
+    ax.margins(0.14)
     ax.axis("off")
-    plt.tight_layout()
+    fig.subplots_adjust(left=0.04, right=0.96, top=0.90, bottom=0.06)
     return fig

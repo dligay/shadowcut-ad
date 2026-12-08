@@ -1,5 +1,7 @@
+import io
 import json
 
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
@@ -50,6 +52,10 @@ st.markdown(
         border: 1px solid #1F2937;
         border-radius: 10px;
         padding: 14px 16px;
+        min-height: 98px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
         overflow: hidden;
     }
     div[data-testid="stMetricLabel"] {
@@ -60,7 +66,7 @@ st.markdown(
     }
     div[data-testid="stMetricValue"] {
         color: #F9FAFB;
-        font-size: 1.4rem;
+        font-size: 1.35rem;
         font-weight: 600;
     }
     .stTabs [data-baseweb="tab-list"] {
@@ -223,12 +229,16 @@ total_cost = round(sum(item["cost"] for item in weighted_plan), 2)
 efficiency = round(paths_removed / total_cost, 2) if total_cost > 0 else 0.0
 
 # --- KPI Metric Cards ---
-k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("Initial Attack Paths", initial_count)
-k2.metric("Remaining Paths", remaining_count, delta=f"-{paths_removed}" if paths_removed else None)
+k1, k2, k3, k4, k5 = st.columns(5, gap="medium")
+k1.metric("Attack Paths", initial_count)
+k2.metric(
+    "Remaining",
+    remaining_count,
+    delta=f"-{paths_removed}" if paths_removed else None,
+)
 k3.metric("Cut Edges", len(weighted_plan))
-k4.metric("Total Remediation Cost", total_cost)
-k5.metric("Cost Efficiency", f"{efficiency} paths/cost")
+k4.metric("Total Cost", total_cost)
+k5.metric("Cost Efficiency", f"{efficiency}/cost")
 
 st.write("")
 
@@ -270,7 +280,17 @@ with tab_topology:
         cut_edges_labels=cut_labels,
         owned_nodes=selected_owned,
     )
-    st.pyplot(fig, use_container_width=True)
+    buf = io.BytesIO()
+    fig.savefig(
+        buf,
+        format="png",
+        bbox_inches="tight",
+        pad_inches=0.25,
+        facecolor=fig.get_facecolor(),
+        dpi=160,
+    )
+    plt.close(fig)
+    st.image(buf, use_container_width=True)
 
     st.subheader("Recommended Edge Cuts (ShadowCut: hits / cost)")
     if weighted_plan:
