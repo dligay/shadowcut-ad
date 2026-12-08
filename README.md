@@ -92,6 +92,8 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+In PowerShell, activate the environment with `.venv\Scripts\Activate.ps1` (or invoke `.venv\Scripts\python.exe` and `.venv\Scripts\streamlit.exe` directly if script execution is restricted).
+
 2. Run tests and start the Streamlit app:
 
 ```cmd
