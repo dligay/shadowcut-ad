@@ -31,26 +31,43 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Minimalist dark-mode security workbench styling
+# Minimalist black-and-red security workbench styling
 st.markdown(
     """
     <style>
     .stApp {
-        background-color: #0B0F17;
-        color: #E5E7EB;
+        background-color: #060606;
+        color: #F5F5F5;
+    }
+    .bg-code-watermark {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+        user-select: none;
+        z-index: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 16rem;
+        font-weight: 700;
+        letter-spacing: -0.04em;
+        color: rgba(245, 245, 245, 0.035);
     }
     .block-container {
+        position: relative;
+        z-index: 1;
         padding-top: 1.75rem;
         padding-bottom: 2rem;
     }
     section[data-testid="stSidebar"] {
-        background-color: #111827;
-        border-right: 1px solid #1F2937;
+        background-color: #0D0D0D;
+        border-right: 1px solid #262626;
     }
     div[data-testid="stMetric"] {
-        background-color: #111827;
-        border: 1px solid #1F2937;
-        border-radius: 10px;
+        background-color: #0D0D0D;
+        border: 1px solid #262626;
+        border-radius: 2px;
         padding: 14px 16px;
         min-height: 98px;
         display: flex;
@@ -59,53 +76,67 @@ st.markdown(
         overflow: hidden;
     }
     div[data-testid="stMetricLabel"] {
-        color: #9CA3AF;
+        color: #8E8E8E;
         font-size: 0.78rem;
         white-space: nowrap;
         text-overflow: ellipsis;
     }
     div[data-testid="stMetricValue"] {
-        color: #F9FAFB;
+        color: #F5F5F5;
         font-size: 1.35rem;
         font-weight: 600;
     }
     .stTabs [data-baseweb="tab-list"] {
         gap: 6px;
-        border-bottom: 1px solid #1F2937;
+        border-bottom: 1px solid #262626;
         margin-bottom: 0.75rem;
     }
     .stTabs [data-baseweb="tab"] {
         background-color: transparent;
-        color: #9CA3AF;
-        border-radius: 6px 6px 0 0;
+        color: #8E8E8E;
+        border-radius: 2px 2px 0 0;
         padding: 8px 16px;
         font-weight: 500;
     }
     .stTabs [aria-selected="true"] {
-        background-color: #111827;
-        color: #F9FAFB;
-        border-bottom: 2px solid #38BDF8;
+        background-color: #0D0D0D;
+        color: #F5F5F5;
+        border-bottom: 2px solid #EF4444;
     }
-    .badge-row {
+    .stButton > button,
+    .stDownloadButton > button {
+        background-color: #0D0D0D;
+        color: #F5F5F5;
+        border: 1px solid #262626;
+        border-radius: 2px;
+    }
+    .stButton > button:hover,
+    .stDownloadButton > button:hover {
+        border-color: #DC2626;
+        color: #F5F5F5;
+    }
+    .meta-strip {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
-        margin-bottom: 10px;
+        gap: 16px;
+        padding: 8px 12px;
+        margin-bottom: 12px;
+        background-color: #0D0D0D;
+        border: 1px solid #262626;
+        border-radius: 2px;
+        font-size: 0.82rem;
+        color: #8E8E8E;
     }
-    .badge {
-        display: inline-block;
-        padding: 3px 10px;
-        border-radius: 999px;
-        font-size: 0.76rem;
+    .meta-strip strong {
+        color: #F5F5F5;
         font-weight: 600;
-        border: 1px solid #374151;
-        background-color: #111827;
-        color: #E5E7EB;
     }
-    .badge-warn { border-color: #F59E0B; color: #FCD34D; }
-    .badge-crit { border-color: #EF4444; color: #FCA5A5; }
-    .badge-ok   { border-color: #10B981; color: #6EE7B7; }
+    .meta-strip .meta-accent {
+        color: #EF4444;
+        font-weight: 600;
+    }
     </style>
+    <div class="bg-code-watermark" aria-hidden="true">&lt;/&gt;</div>
     """,
     unsafe_allow_html=True,
 )
@@ -252,22 +283,18 @@ tab_topology, tab_benchmark, tab_scripts = st.tabs(
 )
 
 with tab_topology:
-    scope_badge = (
-        f"Owned Scope: {len(selected_owned)} node(s)"
+    scope_label = (
+        f"Owned Scope ({len(selected_owned)} node(s))"
         if selected_owned
-        else "Scope: All Graph Nodes"
+        else "All Graph Nodes"
     )
-    risk_badge_cls = (
-        "badge-crit" if remaining_count > 0 else "badge-ok"
-    )
+    remaining_cls = "meta-accent" if remaining_count > 0 else ""
     st.markdown(
         f"""
-        <div class="badge-row">
-            <span class="badge">Target: {target_node}</span>
-            <span class="badge badge-warn">{scope_badge}</span>
-            <span class="badge {risk_badge_cls}">
-                {remaining_count} Remaining Path(s) After {len(weighted_plan)} Cut(s)
-            </span>
+        <div class="meta-strip">
+            <span>Target: <strong>{target_node}</strong></span>
+            <span>Scope: <strong>{scope_label}</strong></span>
+            <span>Status: <span class="{remaining_cls}">{remaining_count} Remaining Path(s) After {len(weighted_plan)} Cut(s)</span></span>
         </div>
         """,
         unsafe_allow_html=True,

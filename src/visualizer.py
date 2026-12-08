@@ -42,8 +42,8 @@ def render_ad_graph_figure(
         sub_g = g
 
     fig, ax = plt.subplots(figsize=(10, 5.5))
-    fig.patch.set_facecolor("#0E1117")
-    ax.set_facecolor("#0E1117")
+    fig.patch.set_facecolor("#0D0D0D")
+    ax.set_facecolor("#0D0D0D")
 
     if sub_g.number_of_nodes() == 0:
         ax.text(0.5, 0.5, "Empty Graph", color="white", ha="center", va="center")
@@ -57,21 +57,21 @@ def render_ad_graph_figure(
     node_linewidths = []
     for node in sub_g.nodes():
         if node == target_node:
-            node_colors.append("#FF4B4B")  # Цель — красный
-            node_edgecolors.append("#FCA5A5")
+            node_colors.append("#DC2626")
+            node_edgecolors.append("#EF4444")
             node_linewidths.append(2.0)
         elif node in owned_set:
-            node_colors.append("#10B981")  # Скомпрометированный (owned) — изумрудный
-            node_edgecolors.append("#FACC15")
-            node_linewidths.append(2.4)
+            node_colors.append("#171717")
+            node_edgecolors.append("#EF4444")
+            node_linewidths.append(2.2)
         elif sub_g.nodes[node].get("role") == "dc":
-            node_colors.append("#F59E0B")  # Контроллер домена — янтарный
-            node_edgecolors.append("#0E1117")
-            node_linewidths.append(0.8)
+            node_colors.append("#262626")
+            node_edgecolors.append("#8E8E8E")
+            node_linewidths.append(1.2)
         else:
-            node_colors.append("#38BDF8")  # Остальные узлы — голубой
-            node_edgecolors.append("#0E1117")
-            node_linewidths.append(0.8)
+            node_colors.append("#1A1A1A")
+            node_edgecolors.append("#525252")
+            node_linewidths.append(0.9)
 
     normal_edges = [e for e in sub_g.edges() if e not in cut_set]
     highlighted_edges = [e for e in sub_g.edges() if e in cut_set]
@@ -84,7 +84,7 @@ def render_ad_graph_figure(
         edgecolors=node_edgecolors,
         linewidths=node_linewidths,
         node_size=420,
-        alpha=0.92,
+        alpha=0.95,
     )
 
     if normal_edges:
@@ -93,11 +93,11 @@ def render_ad_graph_figure(
             pos,
             ax=ax,
             edgelist=normal_edges,
-            edge_color="#64748B",
+            edge_color="#404040",
             arrows=True,
             arrowsize=14,
-            alpha=0.55,
-            width=1.3,
+            alpha=0.65,
+            width=1.2,
         )
 
     if highlighted_edges:
@@ -123,8 +123,8 @@ def render_ad_graph_figure(
     )
 
     ax.set_title(
-        "AD Attack Graph — Recommended Edge Cuts (Red Dashed) & Owned Entry Nodes (Green)",
-        color="#E2E8F0",
+        "AD Attack Graph — Recommended Edge Cuts (Red Dashed) & Owned Entry Nodes (Red Border)",
+        color="#F5F5F5",
         fontsize=10.5,
         pad=14,
     )
