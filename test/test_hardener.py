@@ -1,4 +1,5 @@
 from src.bh_loader import load_bloodhound_json
+from src.ml_ranker import find_edges_ml_ranked
 from src.generator import generate_synthetic_ad_graph
 from src.benchmark import run_benchmark
 from src.hardener import find_best_edges_within_budget
@@ -64,3 +65,11 @@ def test_budget_plan_respects_max_budget():
 def test_benchmark_returns_three_strategies():
     rows = run_benchmark(seeds=[42, 7], steps=2)
     assert len(rows) == 3
+    from src.ml_ranker import find_edges_ml_ranked
+
+
+def test_ml_ranker_produces_plan():
+    g = build_sample_ad_graph()
+    plan = find_edges_ml_ranked(g, target="DOMAIN_ADMINS", steps=2)
+    assert len(plan) > 0
+    assert "ml_score" in plan[0]

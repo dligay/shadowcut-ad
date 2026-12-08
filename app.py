@@ -2,7 +2,7 @@ import json
 
 import pandas as pd
 import streamlit as st
-
+from src.ml_ranker import find_edges_ml_ranked
 from src.benchmark import run_benchmark
 from src.bh_loader import load_bloodhound_json, parse_uploaded_json_bytes
 from src.generator import generate_synthetic_ad_graph
