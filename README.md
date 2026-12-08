@@ -32,8 +32,13 @@ shadowcut-ad/
 │   ├── benchmark.py        # Multi-seed strategy evaluation
 │   ├── ml_ranker.py        # Edge feature extraction and ML edge ranker
 │   └── visualizer.py       # Graph visualization with highlighted cut edges
+├── ai_supply_chain/        # AI model supply-chain security module
+│   ├── scanner.py          # Static model & manifest inspector (pickle, safetensors, onnx, deps)
+│   ├── graph_risk.py       # Model dependency & fine-tuning lineage risk propagation
+│   └── cli.py              # CLI audit report exporter (Markdown / JSON)
 └── test/
-    └── test_hardener.py    # Unit tests (pytest)
+    ├── test_hardener.py    # Active Directory hardener tests (pytest)
+    └── test_ai_supply_chain.py  # AI supply-chain security tests (pytest)
 ```
 
 ## Setup & Usage
@@ -99,6 +104,26 @@ In PowerShell, activate the environment with `.venv\Scripts\Activate.ps1` (or in
 ```cmd
 python -m pytest -v
 streamlit run app.py
+```
+
+## AI Model Supply Chain Security (`ai_supply_chain/`)
+
+A self-contained second research track focused on static AI model artifact inspection and upstream-to-downstream lineage risk propagation:
+
+* **Static Artifact & Manifest Scanner (`ai_supply_chain/scanner.py`):**
+  * Inspects `.pkl`, `.pt`, `.bin`, `.safetensors`, `.onnx`, `config.json`, and `requirements.txt` without executing untrusted payloads.
+  * Detects unsafe `pickle` opcodes (`GLOBAL`, `STACK_GLOBAL`, `REDUCE`, `INST`, `OBJ`) referencing dangerous modules (`os`, `subprocess`, `builtins`, etc.), Hugging Face `auto_map`/`trust_remote_code` flags, unpinned/typosquatted dependencies, and missing or mismatched SHA-256 provenance hashes, producing a 0–100 risk score and explainable findings.
+* **Lineage Risk Propagation (`ai_supply_chain/graph_risk.py`):**
+  * Models `dependency / base_model -> fine-tuned adapter -> deployed endpoint` graphs in NetworkX and propagates supply-chain compromise risk downstream with origin tracing.
+* **CLI & Tests:**
+
+```bash
+# Run the synthetic demo audit (Markdown or JSON)
+python -m ai_supply_chain.cli --demo --format markdown
+python -m ai_supply_chain.cli --target path/to/model_dir --format json --output audit.json
+
+# Run all tests (AD hardener + AI supply chain)
+python -m pytest -v
 ```
 
 ## Future Directions
