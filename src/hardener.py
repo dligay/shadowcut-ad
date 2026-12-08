@@ -83,7 +83,39 @@ def find_best_edges_to_cut(
         )
 
     return recommendations
+def find_edges_greedy_unweighted(
+    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", max_steps: int = 10
+) -> list[dict]:
+    """Baseline: выбирает ребро только по числу путей (без учёта cost)."""
+    work_graph = g.copy()
+    steps_log = []
 
+    for step in range(1, max_steps + 1):
+        paths = get_all_simple_paths_to_target(work_graph, target)
+        if not paths:
+            break
+
+        edge_hit_count = Counter()
+        for path in paths:
+            for i in range(len(path) - 1):
+                edge_hit_count[(path[i], path[i + 1])] += 1
+
+        best_edge, best_hits = edge_hit_count.most_common(1)[0]
+        cost = work_graph.edges[best_edge].get("cost", 1.0)
+        work_graph.remove_edge(*best_edge)
+
+        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        steps_log.append(
+            {
+                "step": step,
+                "edge": f"{best_edge[0]} -> {best_edge[1]}",
+                "cost": cost,
+                "paths_broken_now": best_hits,
+                "remaining_paths_after_cut": remaining_paths,
+            }
+        )
+
+    return steps_log
 
 if __name__ == "__main__":
     from src.generator import generate_synthetic_ad_graph
