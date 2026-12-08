@@ -116,7 +116,72 @@ def find_edges_greedy_unweighted(
         )
 
     return steps_log
+def find_edges_cheapest_first(
+    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", max_steps: int = 10
+) -> list[dict]:
+    """Baseline №2: выбирает ребро с минимальным cost среди участвующих в путях."""
+    work_graph = g.copy()
+    steps_log = []
 
+    for step in range(1, max_steps + 1):
+        paths = get_all_simple_paths_to_target(work_graph, target)
+        if not paths:
+            break
+
+        edge_hit_count = Counter()
+        for path in paths:
+            for i in range(len(path) - 1):
+                edge_hit_count[(path[i], path[i + 1])] += 1
+
+        # Сортируем по возрастанию cost, а при равном cost — по убыванию hits
+        best_edge, best_hits = min(
+            edge_hit_count.items(),
+            key=lambda item: (
+                work_graph.edges[item[0]].get("cost", 1.0),
+                -item[1],
+            ),
+        )
+        cost = work_graph.edges[best_edge].get("cost", 1.0)
+        work_graph.remove_edge(*best_edge)
+
+        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        steps_log.append(
+            {
+                "step": step,
+                "edge": f"{best_edge[0]} -> {best_edge[1]}",
+                "cost": cost,
+                "paths_broken_now": best_hits,
+                "remaining_paths_after_cut": remaining_paths,
+            }
+        )
+
+    return steps_log
+
+
+def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
+    """Вычисляет базовые графовые признаки узлов для будущего ML/ранжирования."""
+    betweenness = nx.betweenness_centrality(g, normalized=True)
+    features = []
+
+    for node in g.nodes():
+        in_deg = g.in_degree(node)
+        out_deg = g.out_degree(node)
+        bc = round(float(betweenness.get(node, 0.0)), 4)
+        # Простая эвристическая оценка структурной критичности узла
+        risk_score = round((in_deg * 0.4 + out_deg * 0.6) + bc * 10.0, 3)
+        features.append(
+            {
+                "node": node,
+                "role": g.nodes[node].get("role", "entity"),
+                "in_degree": in_deg,
+                "out_degree": out_deg,
+                "betweenness": bc,
+                "structural_risk_score": risk_score,
+            }
+        )
+
+    features.sort(key=lambda row: row["structural_risk_score"], reverse=True)
+    return features
 if __name__ == "__main__":
     from src.generator import generate_synthetic_ad_graph
 
