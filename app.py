@@ -68,8 +68,8 @@ st.markdown(
         background-color: #0D0D0D;
         border: 1px solid #262626;
         border-radius: 2px;
-        padding: 14px 16px;
-        min-height: 98px;
+        padding: 12px 16px;
+        height: 98px;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
@@ -85,6 +85,16 @@ st.markdown(
         color: #F5F5F5;
         font-size: 1.35rem;
         font-weight: 600;
+        line-height: 1.2;
+    }
+    div[data-testid="stMetricDelta"] {
+        color: #EF4444;
+        font-size: 0.74rem;
+        line-height: 1.1;
+        margin-top: 2px;
+    }
+    div[data-testid="stMetricDelta"] svg {
+        display: none;
     }
     .stTabs [data-baseweb="tab-list"] {
         gap: 6px;
@@ -265,7 +275,8 @@ k1.metric("Attack Paths", initial_count)
 k2.metric(
     "Remaining",
     remaining_count,
-    delta=f"-{paths_removed}" if paths_removed else None,
+    delta=f"-{paths_removed} severed" if paths_removed else None,
+    delta_color="off",
 )
 k3.metric("Cut Edges", len(weighted_plan))
 k4.metric("Total Cost", total_cost)
