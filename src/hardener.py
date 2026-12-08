@@ -1,0 +1,100 @@
+from collections import Counter
+import networkx as nx
+
+
+def build_sample_ad_graph() -> nx.DiGraph:
+    g = nx.DiGraph()
+    edges = [
+        ("user_1", "grp_helpdesk", "MemberOf", 1.0),
+        ("user_2", "grp_helpdesk", "MemberOf", 1.0),
+        ("user_3", "grp_helpdesk", "MemberOf", 1.0),
+        ("user_4", "srv_app01", "CanRDP", 2.0),
+        ("grp_helpdesk", "srv_app01", "GenericAll", 2.5),
+        ("grp_helpdesk", "srv_file01", "WriteDACL", 2.0),
+        ("srv_app01", "grp_backup_ops", "HasSession", 3.0),
+        ("srv_file01", "grp_backup_ops", "AllowedToDelegate", 3.5),
+        ("grp_backup_ops", "dc_01", "WriteDACL", 4.0),
+        ("dc_01", "DOMAIN_ADMINS", "DCSync", 5.0),
+        ("user_5", "dc_01", "GenericAll", 4.5),
+    ]
+    for src, dst, rel, cost in edges:
+        g.add_edge(src, dst, relation=rel, cost=cost)
+    return g
+
+
+def get_all_simple_paths_to_target(g: nx.DiGraph, target: str) -> list[list[str]]:
+    all_paths = []
+    for node in g.nodes():
+        if node == target:
+            continue
+        for path in nx.all_simple_paths(g, source=node, target=target):
+            if len(path) > 1:
+                all_paths.append(path)
+    return all_paths
+
+
+def find_best_edges_to_cut(
+    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", steps: int = 3
+) -> list[dict]:
+    work_graph = g.copy()
+    recommendations = []
+
+    for step in range(1, steps + 1):
+        paths = get_all_simple_paths_to_target(work_graph, target)
+        if not paths:
+            break
+
+        edge_hit_count = Counter()
+        for path in paths:
+            for i in range(len(path) - 1):
+                edge = (path[i], path[i + 1])
+                edge_hit_count[edge] += 1
+
+        best_edge = None
+        best_score = -1.0
+        best_hits = 0
+
+        for edge, hits in edge_hit_count.items():
+            cost = work_graph.edges[edge].get("cost", 1.0)
+            score = hits / cost
+            if score > best_score:
+                best_score = score
+                best_edge = edge
+                best_hits = hits
+
+        if best_edge is None:
+            break
+
+        rel = work_graph.edges[best_edge].get("relation", "Unknown")
+        cost = work_graph.edges[best_edge].get("cost", 1.0)
+        work_graph.remove_edge(*best_edge)
+
+        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        recommendations.append(
+            {
+                "step": step,
+                "edge": f"{best_edge[0]} -> {best_edge[1]}",
+                "relation": rel,
+                "cost": cost,
+                "paths_broken_now": best_hits,
+                "efficiency_score": round(best_score, 2),
+                "remaining_paths_after_cut": remaining_paths,
+            }
+        )
+
+    return recommendations
+
+
+if __name__ == "__main__":
+    ad_graph = build_sample_ad_graph()
+    initial_paths = len(get_all_simple_paths_to_target(ad_graph, "DOMAIN_ADMINS"))
+    print(f"Исходное количество путей до DOMAIN_ADMINS: {initial_paths}\n")
+
+    plan = find_best_edges_to_cut(ad_graph, target="DOMAIN_ADMINS", steps=4)
+    for item in plan:
+        print(
+            f"Шаг {item['step']}: убрать ребро [{item['edge']}] ({item['relation']}, cost={item['cost']}) "
+            f"| закрывает сейчас: {item['paths_broken_now']} путей "
+            f"| score: {item['efficiency_score']} "
+            f"| осталось путей: {item['remaining_paths_after_cut']}"
+        )
