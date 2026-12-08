@@ -98,3 +98,16 @@ if __name__ == "__main__":
             f"| score: {item['efficiency_score']} "
             f"| осталось путей: {item['remaining_paths_after_cut']}"
         )
+        from generator import generate_synthetic_ad_graph
+
+    syn_graph = generate_synthetic_ad_graph(num_users=25, num_groups=5, num_computers=8, extra_edges=15)
+    syn_initial = len(get_all_simple_paths_to_target(syn_graph, "DOMAIN_ADMINS"))
+    print(f"\n[Синтетический граф] Путей до DOMAIN_ADMINS: {syn_initial}")
+
+    syn_plan = find_best_edges_to_cut(syn_graph, target="DOMAIN_ADMINS", steps=3)
+    for item in syn_plan:
+        print(
+            f"Шаг {item['step']}: [{item['edge']}] ({item['relation']}, cost={item['cost']}) "
+            f"| закрывает: {item['paths_broken_now']} | score: {item['efficiency_score']} "
+            f"| осталось: {item['remaining_paths_after_cut']}"
+        )
