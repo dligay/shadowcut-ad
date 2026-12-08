@@ -1,5 +1,7 @@
 from src.bh_loader import load_bloodhound_json
 from src.generator import generate_synthetic_ad_graph
+from src.benchmark import run_benchmark
+from src.hardener import find_best_edges_within_budget
 from src.hardener import (
     build_sample_ad_graph,
     compute_node_risk_features,
