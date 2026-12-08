@@ -7,20 +7,29 @@ def render_ad_graph_figure(
     target_node: str = "DOMAIN_ADMINS",
     cut_edges_labels: list[str] | None = None,
     max_nodes: int = 45,
+    owned_nodes: list[str] | set[str] | None = None,
 ):
     """
     Строит фигуру matplotlib для графа AD.
     Рёбра из плана защиты подсвечиваются красным, остальные — серым.
+    Скомпрометированные (owned) узлы выделяются зелёным цветом и жёлтой рамкой.
     """
+    owned_set = (
+        set(owned_nodes)
+        if owned_nodes is not None
+        else {n for n, attrs in g.nodes(data=True) if attrs.get("owned")}
+    )
+    owned_set.discard(target_node)
+
     cut_set = set()
     for label in cut_edges_labels or []:
         if " -> " in label:
             parts = label.split(" -> ", 1)
             cut_set.add((parts[0].strip(), parts[1].strip()))
 
-    # Если граф большой, берём подграф вокруг цели и ключевых узлов, чтобы рисунок оставался читаемым
+    # Если граф большой, берём подграф вокруг цели, owned и ключевых узлов, чтобы рисунок оставался читаемым
     if g.number_of_nodes() > max_nodes:
-        nodes_to_keep = {target_node}
+        nodes_to_keep = {target_node} | owned_set
         for u, v in list(cut_set):
             nodes_to_keep.add(u)
             nodes_to_keep.add(v)
@@ -44,13 +53,25 @@ def render_ad_graph_figure(
     pos = nx.spring_layout(sub_g, seed=42, k=0.7)
 
     node_colors = []
+    node_edgecolors = []
+    node_linewidths = []
     for node in sub_g.nodes():
         if node == target_node:
             node_colors.append("#FF4B4B")  # Цель — красный
+            node_edgecolors.append("#FCA5A5")
+            node_linewidths.append(2.0)
+        elif node in owned_set:
+            node_colors.append("#10B981")  # Скомпрометированный (owned) — изумрудный
+            node_edgecolors.append("#FACC15")
+            node_linewidths.append(2.4)
         elif sub_g.nodes[node].get("role") == "dc":
             node_colors.append("#F59E0B")  # Контроллер домена — янтарный
+            node_edgecolors.append("#0E1117")
+            node_linewidths.append(0.8)
         else:
             node_colors.append("#38BDF8")  # Остальные узлы — голубой
+            node_edgecolors.append("#0E1117")
+            node_linewidths.append(0.8)
 
     normal_edges = [e for e in sub_g.edges() if e not in cut_set]
     highlighted_edges = [e for e in sub_g.edges() if e in cut_set]
@@ -60,6 +81,8 @@ def render_ad_graph_figure(
         pos,
         ax=ax,
         node_color=node_colors,
+        edgecolors=node_edgecolors,
+        linewidths=node_linewidths,
         node_size=420,
         alpha=0.92,
     )
@@ -100,7 +123,7 @@ def render_ad_graph_figure(
     )
 
     ax.set_title(
-        "Топология графа AD (красный пунктир — рёбра к разрыву по плану защиты)",
+        "Топология графа AD (красный пунктир — разрывы, зелёный — owned entry nodes)",
         color="#E2E8F0",
         fontsize=10,
         pad=10,

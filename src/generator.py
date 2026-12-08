@@ -8,6 +8,7 @@ def generate_synthetic_ad_graph(
     num_computers: int = 15,
     extra_edges: int = 35,
     seed: int = 42,
+    num_owned: int = 2,
 ) -> nx.DiGraph:
     """Генерирует синтетический граф Active Directory с путями до DOMAIN_ADMINS."""
     rng = random.Random(seed)
@@ -60,6 +61,14 @@ def generate_synthetic_ad_graph(
                 relation=rng.choice(["GenericAll", "WriteDACL", "MemberOf"]),
                 cost=round(rng.uniform(1.0, 5.0), 2),
             )
+
+    # Детерминированно помечаем начальные скомпрометированные узлы (owned=True)
+    nx.set_node_attributes(g, False, "owned")
+    if num_owned > 0:
+        candidates = users + computers
+        count = min(num_owned, len(candidates))
+        for owned_node in rng.sample(candidates, count):
+            g.nodes[owned_node]["owned"] = True
 
     return g
 

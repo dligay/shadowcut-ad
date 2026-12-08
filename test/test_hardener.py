@@ -1,4 +1,4 @@
-from src.bh_loader import load_bloodhound_json
+from src.bh_loader import get_owned_nodes, load_bloodhound_json
 from src.ml_ranker import find_edges_ml_ranked
 from src.generator import generate_synthetic_ad_graph
 from src.benchmark import run_benchmark
@@ -73,3 +73,54 @@ def test_ml_ranker_produces_plan():
     plan = find_edges_ml_ranked(g, target="DOMAIN_ADMINS", steps=2)
     assert len(plan) > 0
     assert "ml_score" in plan[0]
+
+
+def test_bloodhound_owned_flags_parsed():
+    bh_data = {
+        "users": [
+            {"Properties": {"name": "ALICE@CORP.LOCAL", "owned": True}},
+            {"Properties": {"name": "BOB@CORP.LOCAL", "owned": False}},
+        ],
+        "computers": [
+            {"Properties": {"name": "WS01@CORP.LOCAL"}, "owned": True},
+        ],
+        "groups": [
+            {
+                "Properties": {"name": "DOMAIN ADMINS@CORP.LOCAL"},
+                "Members": [{"Properties": {"name": "ALICE@CORP.LOCAL"}}],
+            }
+        ],
+    }
+    g = load_bloodhound_json(bh_data, target_label="DOMAIN_ADMINS")
+    owned = get_owned_nodes(g, target_label="DOMAIN_ADMINS")
+    assert owned == ["ALICE@CORP.LOCAL", "WS01@CORP.LOCAL"]
+    assert g.nodes["BOB@CORP.LOCAL"]["owned"] is False
+
+
+def test_synthetic_graph_marks_owned_nodes_deterministically():
+    g1 = generate_synthetic_ad_graph(seed=123, num_owned=3)
+    g2 = generate_synthetic_ad_graph(seed=123, num_owned=3)
+    owned1 = get_owned_nodes(g1)
+    owned2 = get_owned_nodes(g2)
+    assert len(owned1) == 3
+    assert owned1 == owned2
+
+
+def test_sources_filtering_restricts_paths_and_cuts():
+    g = build_sample_ad_graph()
+    all_paths = get_all_simple_paths_to_target(g, "DOMAIN_ADMINS")
+    owned_paths = get_all_simple_paths_to_target(g, "DOMAIN_ADMINS", sources=["user_5"])
+
+    assert len(all_paths) > len(owned_paths)
+    assert owned_paths == [["user_5", "dc_01", "DOMAIN_ADMINS"]]
+
+    plan = find_best_edges_to_cut(g, target="DOMAIN_ADMINS", steps=3, sources=["user_5"])
+    assert len(plan) == 1
+    assert plan[0]["edge"] in {"user_5 -> dc_01", "dc_01 -> DOMAIN_ADMINS"}
+    assert plan[0]["remaining_paths_after_cut"] == 0
+
+    budget_plan = find_best_edges_within_budget(
+        g, target="DOMAIN_ADMINS", max_budget=5.0, max_steps=3, sources=["user_5"]
+    )
+    assert len(budget_plan) == 1
+    assert budget_plan[0]["remaining_paths_after_cut"] == 0

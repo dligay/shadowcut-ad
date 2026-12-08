@@ -19,28 +19,50 @@ def build_sample_ad_graph() -> nx.DiGraph:
     ]
     for src, dst, rel, cost in edges:
         g.add_edge(src, dst, relation=rel, cost=cost)
+    g.nodes["user_1"]["owned"] = True
     return g
 
 
-def get_all_simple_paths_to_target(g: nx.DiGraph, target: str) -> list[list[str]]:
+def get_all_simple_paths_to_target(
+    g: nx.DiGraph,
+    target: str,
+    sources: list[str] | None = None,
+) -> list[list[str]]:
+    if target not in g:
+        return []
+
+    if sources is None:
+        candidate_sources = [node for node in g.nodes() if node != target]
+    else:
+        seen = set()
+        candidate_sources = []
+        for node in sources:
+            if node != target and node in g and node not in seen:
+                seen.add(node)
+                candidate_sources.append(node)
+
     all_paths = []
-    for node in g.nodes():
-        if node == target:
-            continue
+    for node in candidate_sources:
         for path in nx.all_simple_paths(g, source=node, target=target):
             if len(path) > 1:
                 all_paths.append(path)
     return all_paths
 
 
+find_attack_paths = get_all_simple_paths_to_target
+
+
 def find_best_edges_to_cut(
-    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", steps: int = 3
+    g: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    steps: int = 3,
+    sources: list[str] | None = None,
 ) -> list[dict]:
     work_graph = g.copy()
     recommendations = []
 
     for step in range(1, steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target)
+        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -69,7 +91,9 @@ def find_best_edges_to_cut(
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        remaining_paths = len(
+            get_all_simple_paths_to_target(work_graph, target, sources=sources)
+        )
         recommendations.append(
             {
                 "step": step,
@@ -86,14 +110,17 @@ def find_best_edges_to_cut(
 
 
 def find_edges_greedy_unweighted(
-    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", max_steps: int = 10
+    g: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    max_steps: int = 10,
+    sources: list[str] | None = None,
 ) -> list[dict]:
     """Baseline: выбирает ребро только по числу путей (без учёта cost)."""
     work_graph = g.copy()
     steps_log = []
 
     for step in range(1, max_steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target)
+        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -106,7 +133,9 @@ def find_edges_greedy_unweighted(
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        remaining_paths = len(
+            get_all_simple_paths_to_target(work_graph, target, sources=sources)
+        )
         steps_log.append(
             {
                 "step": step,
@@ -121,14 +150,17 @@ def find_edges_greedy_unweighted(
 
 
 def find_edges_cheapest_first(
-    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", max_steps: int = 10
+    g: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    max_steps: int = 10,
+    sources: list[str] | None = None,
 ) -> list[dict]:
     """Baseline №2: выбирает ребро с минимальным cost среди участвующих в путях."""
     work_graph = g.copy()
     steps_log = []
 
     for step in range(1, max_steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target)
+        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -147,7 +179,9 @@ def find_edges_cheapest_first(
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        remaining_paths = len(
+            get_all_simple_paths_to_target(work_graph, target, sources=sources)
+        )
         steps_log.append(
             {
                 "step": step,
@@ -166,6 +200,7 @@ def find_best_edges_within_budget(
     target: str = "DOMAIN_ADMINS",
     max_budget: float = 10.0,
     max_steps: int = 10,
+    sources: list[str] | None = None,
 ) -> list[dict]:
     """Жадный выбор по hits/cost с ограничением суммарной стоимости ремедиации."""
     work_graph = g.copy()
@@ -173,7 +208,7 @@ def find_best_edges_within_budget(
     spent = 0.0
 
     for step in range(1, max_steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target)
+        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -198,7 +233,9 @@ def find_best_edges_within_budget(
         spent = round(spent + cost, 2)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        remaining_paths = len(
+            get_all_simple_paths_to_target(work_graph, target, sources=sources)
+        )
         steps_log.append(
             {
                 "step": step,

@@ -29,6 +29,26 @@ def _extract_name(item: dict[str, Any], fallback: str) -> str:
     )
 
 
+def _extract_owned(item: dict[str, Any]) -> bool:
+    """Извлекает флаг owned из верхнего уровня узла или Properties."""
+    props = item.get("Properties") or item.get("properties") or {}
+    val = item.get("owned")
+    if val is None:
+        val = props.get("owned")
+    if isinstance(val, str):
+        return val.strip().lower() == "true"
+    return bool(val)
+
+
+def get_owned_nodes(g: nx.DiGraph, target_label: str | None = None) -> list[str]:
+    """Возвращает отсортированный список узлов с флагом owned=True."""
+    return sorted(
+        node
+        for node, attrs in g.nodes(data=True)
+        if attrs.get("owned") and node != target_label
+    )
+
+
 def _normalize_target_name(name: str, target_label: str) -> str:
     """Приводит группы вроде DOMAIN ADMINS@CORP.LOCAL к единому целевому узлу."""
     upper_name = name.upper()
@@ -57,7 +77,11 @@ def load_bloodhound_json(
         for idx, node in enumerate(data["nodes"]):
             node_id = str(node.get("id") or node.get("name") or f"node_{idx}")
             node_id = _normalize_target_name(node_id, target_label)
-            g.add_node(node_id, role=node.get("role", "entity"))
+            g.add_node(
+                node_id,
+                role=node.get("role", "entity"),
+                owned=_extract_owned(node) if node_id != target_label else False,
+            )
 
         for edge in data["edges"]:
             src = _normalize_target_name(str(edge["source"]), target_label)
@@ -86,7 +110,11 @@ def load_bloodhound_json(
 
             node_name = _extract_name(obj, f"{role}_{idx}")
             node_name = _normalize_target_name(node_name, target_label)
-            g.add_node(node_name, role=role)
+            g.add_node(
+                node_name,
+                role=role,
+                owned=_extract_owned(obj) if node_name != target_label else False,
+            )
 
             # Членство в группах / локальные админы / сессии / ACE
             for ace in obj.get("Aces") or []:

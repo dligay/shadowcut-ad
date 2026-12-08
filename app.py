@@ -4,7 +4,11 @@ import pandas as pd
 import streamlit as st
 from src.ml_ranker import find_edges_ml_ranked
 from src.benchmark import run_benchmark
-from src.bh_loader import load_bloodhound_json, parse_uploaded_json_bytes
+from src.bh_loader import (
+    get_owned_nodes,
+    load_bloodhound_json,
+    parse_uploaded_json_bytes,
+)
 from src.generator import generate_synthetic_ad_graph
 from src.hardener import (
     build_sample_ad_graph,
@@ -52,12 +56,16 @@ if mode == "Синтетический граф AD":
     seed = st.sidebar.number_input(
         "Seed (воспроизводимость)", value=42, step=1, key="seed_input"
     )
+    num_owned = st.sidebar.slider(
+        "Скомпрометированные узлы (owned)", 0, 10, 2, key="num_owned_slider"
+    )
     graph = generate_synthetic_ad_graph(
         num_users=num_users,
         num_groups=num_groups,
         num_computers=num_computers,
         extra_edges=extra_edges,
         seed=int(seed),
+        num_owned=num_owned,
     )
 elif mode == "Загрузить JSON BloodHound":
     uploaded_file = st.sidebar.file_uploader(
@@ -84,6 +92,16 @@ elif mode == "Загрузить JSON BloodHound":
 else:
     graph = build_sample_ad_graph()
 
+candidate_sources = sorted(n for n in graph.nodes() if n != target_node)
+detected_owned = [n for n in get_owned_nodes(graph, target_label=target_node) if n in candidate_sources]
+selected_owned = st.sidebar.multiselect(
+    "Compromised / Owned Entry Nodes",
+    options=candidate_sources,
+    default=detected_owned,
+    key="owned_nodes_multiselect",
+)
+active_sources = selected_owned if selected_owned else None
+
 steps = st.sidebar.slider(
     "Максимум шагов защиты", 1, 10, 4, key="steps_slider"
 )
@@ -95,17 +113,19 @@ max_budget = st.sidebar.slider(
 )
 
 # --- Расчёты по трём стратегиям ---
-initial_paths = get_all_simple_paths_to_target(graph, target_node)
+initial_paths = get_all_simple_paths_to_target(
+    graph, target_node, sources=active_sources
+)
 initial_count = len(initial_paths)
 
 weighted_plan = find_best_edges_to_cut(
-    graph, target=target_node, steps=steps
+    graph, target=target_node, steps=steps, sources=active_sources
 )
 unweighted_plan = find_edges_greedy_unweighted(
-    graph, target=target_node, max_steps=steps
+    graph, target=target_node, max_steps=steps, sources=active_sources
 )
 cheapest_plan = find_edges_cheapest_first(
-    graph, target=target_node, max_steps=steps
+    graph, target=target_node, max_steps=steps, sources=active_sources
 )
 
 weighted_cost = round(sum(item["cost"] for item in weighted_plan), 2)
@@ -116,7 +136,12 @@ cheapest_cost = round(sum(item["cost"] for item in cheapest_plan), 2)
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Узлов в графе", graph.number_of_nodes())
 col2.metric("Рёбер (прав/связей)", graph.number_of_edges())
-col3.metric(f"Путей до {target_node}", initial_count)
+path_metric_label = (
+    f"Путей от owned ({len(selected_owned)}) до {target_node}"
+    if selected_owned
+    else f"Путей до {target_node}"
+)
+col3.metric(path_metric_label, initial_count)
 col4.metric(
     "Cost (ShadowCut / Hits / Cheapest)",
     f"{weighted_cost} / {unweighted_cost} / {cheapest_cost}",
@@ -179,7 +204,11 @@ else:
 if use_budget:
     st.subheader(f"План в рамках бюджета (max_budget = {max_budget})")
     budget_plan = find_best_edges_within_budget(
-        graph, target=target_node, max_budget=max_budget, max_steps=steps
+        graph,
+        target=target_node,
+        max_budget=max_budget,
+        max_steps=steps,
+        sources=active_sources,
     )
     if budget_plan:
         st.dataframe(pd.DataFrame(budget_plan), use_container_width=True)
@@ -190,7 +219,10 @@ if use_budget:
 st.subheader("Визуализация графа и рекомендуемых разрывов")
 cut_labels = [item["edge"] for item in weighted_plan]
 fig = render_ad_graph_figure(
-    graph, target_node=target_node, cut_edges_labels=cut_labels
+    graph,
+    target_node=target_node,
+    cut_edges_labels=cut_labels,
+    owned_nodes=selected_owned,
 )
 st.pyplot(fig, use_container_width=True)
 
