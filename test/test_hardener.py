@@ -48,3 +48,17 @@ def test_bloodhound_universal_json_loader():
     g = load_bloodhound_json(sample_json, target_label="DOMAIN_ADMINS")
     paths = get_all_simple_paths_to_target(g, "DOMAIN_ADMINS")
     assert paths == [["u1", "DOMAIN_ADMINS"]]
+    from src.benchmark import run_benchmark
+from src.hardener import find_best_edges_within_budget
+
+
+def test_budget_plan_respects_max_budget():
+    g = generate_synthetic_ad_graph(num_users=20, num_groups=4, num_computers=6, seed=42)
+    plan = find_best_edges_within_budget(g, max_budget=5.0, max_steps=5)
+    total_cost = round(sum(item["cost"] for item in plan), 2)
+    assert total_cost <= 5.0
+
+
+def test_benchmark_returns_three_strategies():
+    rows = run_benchmark(seeds=[42, 7], steps=2)
+    assert len(rows) == 3

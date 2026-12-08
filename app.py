@@ -3,12 +3,14 @@ import json
 import pandas as pd
 import streamlit as st
 
+from src.benchmark import run_benchmark
 from src.bh_loader import load_bloodhound_json, parse_uploaded_json_bytes
 from src.generator import generate_synthetic_ad_graph
 from src.hardener import (
     build_sample_ad_graph,
     compute_node_risk_features,
     find_best_edges_to_cut,
+    find_best_edges_within_budget,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
     get_all_simple_paths_to_target,
@@ -85,6 +87,12 @@ else:
 steps = st.sidebar.slider(
     "Максимум шагов защиты", 1, 10, 4, key="steps_slider"
 )
+use_budget = st.sidebar.checkbox(
+    "Ограничить бюджет ремедиации", value=False, key="use_budget_cb"
+)
+max_budget = st.sidebar.slider(
+    "Бюджет (cost)", 1.0, 30.0, 8.0, step=0.5, key="max_budget_slider"
+)
 
 # --- Расчёты по трём стратегиям ---
 initial_paths = get_all_simple_paths_to_target(graph, target_node)
@@ -145,7 +153,6 @@ if weighted_plan:
         key="dl_json_btn",
     )
 
-    # Сравнение всех 3 стратегий по остатку путей
     def _series_for_plan(plan_list: list[dict]) -> list[int]:
         if not plan_list:
             return [initial_count] * (steps + 1)
@@ -168,6 +175,17 @@ if weighted_plan:
 else:
     st.info(f"Путей до {target_node} не найдено.")
 
+# --- План в рамках бюджета ---
+if use_budget:
+    st.subheader(f"План в рамках бюджета (max_budget = {max_budget})")
+    budget_plan = find_best_edges_within_budget(
+        graph, target=target_node, max_budget=max_budget, max_steps=steps
+    )
+    if budget_plan:
+        st.dataframe(pd.DataFrame(budget_plan), use_container_width=True)
+    else:
+        st.info("В рамках указанного бюджета не удалось применить ни один шаг.")
+
 # --- Визуализация графа ---
 st.subheader("Визуализация графа и рекомендуемых разрывов")
 cut_labels = [item["edge"] for item in weighted_plan]
@@ -175,6 +193,11 @@ fig = render_ad_graph_figure(
     graph, target_node=target_node, cut_edges_labels=cut_labels
 )
 st.pyplot(fig, use_container_width=True)
+
+# --- Бенчмарк по серии сидов ---
+with st.expander("Бенчмарк стратегий по серии сидов (средние метрики)"):
+    bench_rows = run_benchmark(steps=steps)
+    st.dataframe(pd.DataFrame(bench_rows), use_container_width=True)
 
 # --- Графовые признаки узлов (база под ML) ---
 with st.expander("Графовые признаки узлов (структурный риск / база под ML)"):

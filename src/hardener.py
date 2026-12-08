@@ -83,6 +83,8 @@ def find_best_edges_to_cut(
         )
 
     return recommendations
+
+
 def find_edges_greedy_unweighted(
     g: nx.DiGraph, target: str = "DOMAIN_ADMINS", max_steps: int = 10
 ) -> list[dict]:
@@ -116,6 +118,8 @@ def find_edges_greedy_unweighted(
         )
 
     return steps_log
+
+
 def find_edges_cheapest_first(
     g: nx.DiGraph, target: str = "DOMAIN_ADMINS", max_steps: int = 10
 ) -> list[dict]:
@@ -133,7 +137,6 @@ def find_edges_cheapest_first(
             for i in range(len(path) - 1):
                 edge_hit_count[(path[i], path[i + 1])] += 1
 
-        # Сортируем по возрастанию cost, а при равном cost — по убыванию hits
         best_edge, best_hits = min(
             edge_hit_count.items(),
             key=lambda item: (
@@ -158,6 +161,58 @@ def find_edges_cheapest_first(
     return steps_log
 
 
+def find_best_edges_within_budget(
+    g: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    max_budget: float = 10.0,
+    max_steps: int = 10,
+) -> list[dict]:
+    """Жадный выбор по hits/cost с ограничением суммарной стоимости ремедиации."""
+    work_graph = g.copy()
+    steps_log = []
+    spent = 0.0
+
+    for step in range(1, max_steps + 1):
+        paths = get_all_simple_paths_to_target(work_graph, target)
+        if not paths:
+            break
+
+        edge_hit_count = Counter()
+        for path in paths:
+            for i in range(len(path) - 1):
+                edge_hit_count[(path[i], path[i + 1])] += 1
+
+        candidates = []
+        for edge, hits in edge_hit_count.items():
+            cost = float(work_graph.edges[edge].get("cost", 1.0))
+            if cost <= 0:
+                cost = 0.1
+            if round(spent + cost, 6) <= round(max_budget, 6):
+                score = hits / cost
+                candidates.append((score, hits, -cost, edge, cost))
+
+        if not candidates:
+            break
+
+        _, best_hits, _, best_edge, cost = max(candidates)
+        spent = round(spent + cost, 2)
+        work_graph.remove_edge(*best_edge)
+
+        remaining_paths = len(get_all_simple_paths_to_target(work_graph, target))
+        steps_log.append(
+            {
+                "step": step,
+                "edge": f"{best_edge[0]} -> {best_edge[1]}",
+                "cost": cost,
+                "spent_total": spent,
+                "paths_broken_now": best_hits,
+                "remaining_paths_after_cut": remaining_paths,
+            }
+        )
+
+    return steps_log
+
+
 def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
     """Вычисляет базовые графовые признаки узлов для будущего ML/ранжирования."""
     betweenness = nx.betweenness_centrality(g, normalized=True)
@@ -167,7 +222,6 @@ def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
         in_deg = g.in_degree(node)
         out_deg = g.out_degree(node)
         bc = round(float(betweenness.get(node, 0.0)), 4)
-        # Простая эвристическая оценка структурной критичности узла
         risk_score = round((in_deg * 0.4 + out_deg * 0.6) + bc * 10.0, 3)
         features.append(
             {
@@ -182,10 +236,11 @@ def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
 
     features.sort(key=lambda row: row["structural_risk_score"], reverse=True)
     return features
+
+
 if __name__ == "__main__":
     from src.generator import generate_synthetic_ad_graph
 
-    # 1. Тест на ручном небольшом примере
     ad_graph = build_sample_ad_graph()
     initial_paths = len(get_all_simple_paths_to_target(ad_graph, "DOMAIN_ADMINS"))
     print(f"[Ручной граф] Путей до DOMAIN_ADMINS: {initial_paths}")
@@ -198,7 +253,6 @@ if __name__ == "__main__":
             f"| осталось: {item['remaining_paths_after_cut']}"
         )
 
-    # 2. Тест на синтетическом графе из generator.py
     syn_graph = generate_synthetic_ad_graph(
         num_users=25, num_groups=5, num_computers=8, extra_edges=15, seed=42
     )
