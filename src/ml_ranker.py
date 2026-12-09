@@ -1,3 +1,5 @@
+"""Feature-based edge risk scoring and supervised surrogate ranking for AD attack-path interdiction."""
+
 from collections import Counter
 import networkx as nx
 
@@ -80,7 +82,7 @@ def _heuristic_score(feat: dict) -> float:
 
 
 class EdgeImpactRanker:
-    """Ранжирует рёбра графа AD по ожидаемой полезности отключения."""
+    """Supervised surrogate edge ranker using RandomForestRegressor over tabular structural features."""
 
     def __init__(self, n_estimators: int = 40, random_state: int = 42):
         self.n_estimators = n_estimators
@@ -163,17 +165,23 @@ class EdgeImpactRanker:
 
 
 def find_edges_ml_ranked(
-    g: nx.DiGraph, target: str = "DOMAIN_ADMINS", steps: int = 4
+    g: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    steps: int = 4,
+    sources: list[str] | None = None,
 ) -> list[dict]:
-    """Итеративно отключает рёбра с наибольшим ML-скором."""
+    """Iteratively interdict edges ranked highest by the supervised surrogate feature scorer."""
     work_graph = g.copy()
     plan = []
 
     for step in range(1, steps + 1):
+        candidate_sources = (
+            [n for n in work_graph.nodes() if n != target]
+            if sources is None
+            else [n for n in sources if n != target and n in work_graph]
+        )
         paths = []
-        for node in work_graph.nodes():
-            if node == target:
-                continue
+        for node in candidate_sources:
             for p in nx.all_simple_paths(work_graph, source=node, target=target):
                 if len(p) > 1:
                     paths.append(p)
@@ -201,9 +209,12 @@ def find_edges_ml_ranked(
         work_graph.remove_edge(*best_edge)
 
         rem_paths = 0
-        for node in work_graph.nodes():
-            if node == target:
-                continue
+        rem_sources = (
+            [n for n in work_graph.nodes() if n != target]
+            if sources is None
+            else [n for n in sources if n != target and n in work_graph]
+        )
+        for node in rem_sources:
             rem_paths += sum(
                 1 for p in nx.all_simple_paths(work_graph, source=node, target=target) if len(p) > 1
             )

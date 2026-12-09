@@ -1,22 +1,24 @@
 # ShadowCut-AD
 
-An interactive research workbench for analyzing privilege escalation attack paths in Active Directory graphs and optimizing remediation cost (`hits / cost`), featuring BloodHound JSON ingestion, budget-constrained hardening, cut visualization, multi-seed strategy benchmarking, and ML-based edge ranking.
+An interactive research workbench for **budgeted attack-path interdiction** on directed Active Directory (AD) privilege graphs (BloodHound-compatible schemas). ShadowCut-AD models privilege-escalation remediation as a cost-weighted edge-interdiction problem (`hits / cost`), combining BloodHound JSON ingestion, multi-source `owned` entry-point scoping, budget-constrained greedy interdiction, supervised surrogate edge ranking, reviewable PowerShell remediation generation, and reproducible multi-seed benchmarking.
+
+In the AD attack-graph hardening literature (shortest-path / minimum-cut blocking and Stackelberg interdiction on BloodHound graphs), defenders seek a minimum-cost set of edge removals that severs paths from compromised principals to Tier-0 assets (`DOMAIN_ADMINS`). ShadowCut-AD implements fast greedy and surrogate-ranked approximations alongside a separate static AI model supply-chain security track (`ai_supply_chain/`).
 
 ## Key Features
 
-* **Active Directory Graph Sources:**
-  * Reproducible synthetic AD graph generator (`src/generator.py`) with configurable users, groups, computers, extra edges, and `seed`.
-  * BloodHound JSON export loader (`src/bh_loader.py`) with configurable target node selection (default: `DOMAIN_ADMINS`).
+* **Active Directory Graph Sources (`src/generator.py`, `src/bh_loader.py`):**
+  * Reproducible synthetic AD graph generator with configurable users, groups, computers, extra edges, deterministic `num_owned` entry-node sampling, and `seed`.
+  * BloodHound JSON export loader supporting both SharpHound collections and universal `{nodes, edges}` schemas, parsing `owned` / `Properties.owned` flags and normalizing target nodes (default: `DOMAIN_ADMINS`).
   * Built-in sample AD graph (`build_sample_ad_graph`) for quick testing and demos.
-* **Attack Path Reduction Strategies (`src/hardener.py`):**
-  * **ShadowCut (`hits / cost`):** greedy selection prioritizing edges with the highest ratio of severed attack paths to remediation cost.
-  * **Baseline Hits:** selects edges purely by path count without factoring in cost.
-  * **Baseline Cheapest:** prioritizes lowest-`cost` edges among those on active attack paths.
-  * **Budget-Constrained Hardening (`find_best_edges_within_budget`):** selects high-efficiency cuts within a fixed cumulative remediation budget.
-* **ML Edge Ranking (`src/ml_ranker.py`):** extracts edge and endpoint structural features (`cost`, `hits`, relation risk weight, node degrees, target proximity bonus) to score and rank candidate edges for removal.
-* **Benchmarking, Visualization & Export (`src/benchmark.py`, `src/visualizer.py`, `app.py`):**
-  * Multi-seed benchmarking across strategies with average paths removed, average cost, and cost-efficiency (`removed_per_cost`).
-  * Graph rendering highlighting recommended edge cuts, `CSV`/`JSON` report exports, and node structural risk metrics (including `betweenness_centrality`) as a foundation for graph ML models.
+* **Budgeted Attack-Path Interdiction (`src/hardener.py`):**
+  * **ShadowCut (`hits / cost`):** greedy interdiction prioritizing edges with the highest ratio of severed simple attack paths to remediation cost.
+  * **Baseline Hits (unweighted):** greedy edge selection by path hit count without cost weighting.
+  * **Baseline Cheapest:** selects minimum-cost edges participating in active attack paths.
+  * **Budget-Constrained Interdiction (`find_best_edges_within_budget`):** enforces a cumulative remediation cost cap across `owned` or all-node scopes.
+* **Feature-Based Edge Risk Scoring / Surrogate Ranking (`src/ml_ranker.py`):** extracts tabular structural and relation features (`cost`, `hits`, relation risk weight, endpoint in/out degrees, target proximity bonus) and trains a `RandomForestRegressor` surrogate model (with a deterministic heuristic fallback when `scikit-learn` is unavailable) to rank candidate edges for interdiction.
+* **Safe PowerShell Remediation & Visualization (`src/remediation_gen.py`, `src/visualizer.py`, `app.py`):**
+  * Generates dry-run (`-WhatIf`) `remediate.ps1` and reverse-ordered `rollback.ps1` scripts with ACL backup hints (`Export-Clixml`), without executing live AD mutations.
+  * Dark-mode graph rendering highlighting recommended edge cuts and `owned` entry nodes, plus `CSV`/`JSON` report exports.
 
 ## Project Structure
 
@@ -30,8 +32,9 @@ shadowcut-ad/
 │   ├── generator.py        # Synthetic AD graph generator
 │   ├── hardener.py         # Path enumeration, greedy/budgeted hardening, and node features
 │   ├── benchmark.py        # Multi-seed strategy evaluation
-│   ├── ml_ranker.py        # Edge feature extraction and ML edge ranker
-│   └── visualizer.py       # Graph visualization with highlighted cut edges
+│   ├── ml_ranker.py        # Tabular feature extraction and RandomForest surrogate ranker
+│   ├── remediation_gen.py  # Safe (-WhatIf) PowerShell remediation & rollback generator
+│   └── visualizer.py       # Graph visualization with highlighted cut edges & owned nodes
 ├── ai_supply_chain/        # AI model supply-chain security module
 │   ├── scanner.py          # Static model & manifest inspector (pickle, safetensors, onnx, deps)
 │   ├── graph_risk.py       # Model dependency & fine-tuning lineage risk propagation
@@ -105,6 +108,42 @@ In PowerShell, activate the environment with `.venv\Scripts\Activate.ps1` (or in
 python -m pytest -v
 streamlit run app.py
 ```
+
+## Experimental Evaluation & Benchmarks
+
+All interdiction strategies can be evaluated deterministically across multiple seeds via:
+
+```bash
+python -m src.benchmark
+python -m src.benchmark --owned-only
+```
+
+**Evaluation Configuration:** 15 deterministic seeds (`42, 7, 13, 21, 99, 101, 202, 303, 404, 505, 606, 707, 808, 909, 1010`), `steps=4`, `num_users=25`, `num_groups=5`, `num_computers=8`, `extra_edges=15`, `num_owned=2`, target `DOMAIN_ADMINS` (mean graph size: `39.7` nodes, `50.3` edges).
+
+**All-Nodes Scope (`owned_only=False`, `65.3 ± 36.6` initial paths):**
+
+| Strategy | Reduction (%) | Remaining Paths | Total Cost | Efficiency (paths/cost) | Runtime (ms) |
+|---|---:|---:|---:|---:|---:|
+| ShadowCut (`hits/cost`) | 100.0 ± 0.0 | 0.0 ± 0.0 | 6.04 ± 2.02 | 11.642 ± 7.148 | 3.08 ± 1.04 |
+| Baseline Hits (unweighted) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.0 ± 0.0 | 13.067 ± 7.317 | 2.62 ± 0.75 |
+| Baseline Cheapest (min cost) | 15.9 ± 11.2 | 56.6 ± 33.7 | 4.44 ± 0.22 | 1.969 ± 1.048 | 7.21 ± 2.34 |
+| Surrogate Ranker (RandomForest) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.66 ± 0.99 | 11.916 ± 6.943 | 37.63 ± 13.25 |
+
+**Owned-Only Scope (`owned_only=True`, `2.8 ± 2.1` initial paths from 2 owned nodes):**
+
+| Strategy | Reduction (%) | Remaining Paths | Total Cost | Efficiency (paths/cost) | Runtime (ms) |
+|---|---:|---:|---:|---:|---:|
+| ShadowCut (`hits/cost`) | 100.0 ± 0.0 | 0.0 ± 0.0 | 4.09 ± 1.97 | 0.759 ± 0.476 | 0.24 ± 0.08 |
+| Baseline Hits (unweighted) | 100.0 ± 0.0 | 0.0 ± 0.0 | 3.95 ± 1.65 | 0.771 ± 0.495 | 0.22 ± 0.08 |
+| Baseline Cheapest (min cost) | 100.0 ± 0.0 | 0.0 ± 0.0 | 4.45 ± 2.37 | 0.714 ± 0.445 | 0.23 ± 0.13 |
+| Surrogate Ranker (RandomForest) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.06 ± 0.65 | 0.537 ± 0.317 | 27.48 ± 8.85 |
+
+## Limitations & Threat Model Scope
+
+* **Synthetic Topology Artifact:** The synthetic generator routes all Tier-0 paths through a single `DC_01 -> DOMAIN_ADMINS` (`cost=5.0`) bottleneck. Consequently, `Baseline Hits` immediately cuts that single choke point at cost `5.0`, whereas `ShadowCut (hits/cost)` occasionally selects multiple lower-cost upstream `MemberOf` edges first when their `hits/cost` ratio exceeds `total_paths / 5.0`. Real enterprise BloodHound graphs typically exhibit multi-DC and cross-domain redundancy without a single universal cut edge.
+* **Greedy Heuristic vs. Exact Optimum:** Greedy `hits/cost` and `RandomForest` surrogate ranking are polynomial-time heuristics over enumerated paths; they do not guarantee the global optimum achievable by exact Integer Linear Programming (ILP/MIP) formulations of minimum-cost edge interdiction.
+* **Static Snapshot & Path Enumeration:** Analysis assumes a static BloodHound/AD snapshot with fixed edge costs and no dynamic lateral-movement timing. Exhaustive `nx.all_simple_paths` enumeration is tractable on small-to-medium subgraphs (e.g., `~40` nodes or `owned`-scoped subgraphs) but requires bounded path length or minimum-cut / flow-based relaxations on dense enterprise graphs with thousands of principals.
+* **Surrogate Ranker Supervision:** `EdgeImpactRanker` fits a `RandomForestRegressor` on structural features derived from the current graph's path hits (`heuristic_ratio + 0.1 * rel_weight`) rather than an offline dataset of ground-truth ILP solutions; it is a fast tabular surrogate rather than a deep GNN.
 
 ## AI Model Supply Chain Security (`ai_supply_chain/`)
 

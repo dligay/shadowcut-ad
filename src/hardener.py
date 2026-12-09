@@ -1,3 +1,5 @@
+"""Budgeted attack-path interdiction heuristics and structural node features for BloodHound-style AD graphs."""
+
 from collections import Counter
 import networkx as nx
 

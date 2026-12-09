@@ -328,12 +328,12 @@ with tab_topology:
         dpi=160,
     )
     plt.close(fig)
-    st.image(buf, use_container_width=True)
+    st.image(buf, width="stretch")
 
     st.subheader("Recommended Edge Cuts (ShadowCut: hits / cost)")
     if weighted_plan:
         df_plan = pd.DataFrame(weighted_plan)
-        st.dataframe(df_plan, use_container_width=True, hide_index=True)
+        st.dataframe(df_plan, width="stretch", hide_index=True)
     else:
         st.info(f"No attack paths found to {target_node} for the current selection.")
 
@@ -347,7 +347,7 @@ with tab_topology:
             sources=active_sources,
         )
         if budget_plan:
-            st.dataframe(pd.DataFrame(budget_plan), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(budget_plan), width="stretch", hide_index=True)
         else:
             st.info("No steps fit within the configured budget.")
 
@@ -382,19 +382,21 @@ with tab_benchmark:
     st.line_chart(compare_df)
 
     st.subheader("Multi-Seed Strategy Benchmark")
-    bench_rows = run_benchmark(steps=steps)
-    st.dataframe(pd.DataFrame(bench_rows), use_container_width=True, hide_index=True)
+    bench_rows = run_benchmark(steps=steps, include_ml=True)
+    st.dataframe(pd.DataFrame(bench_rows), width="stretch", hide_index=True)
 
-    st.subheader("ML Edge Priority Ranking")
-    ml_plan = find_edges_ml_ranked(graph, target=target_node, steps=steps)
+    st.subheader("Surrogate Edge Risk Ranking (RandomForest)")
+    ml_plan = find_edges_ml_ranked(
+        graph, target=target_node, steps=steps, sources=active_sources
+    )
     if ml_plan:
-        st.dataframe(pd.DataFrame(ml_plan), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(ml_plan), width="stretch", hide_index=True)
     else:
-        st.info("No candidate edges available for ML ranking.")
+        st.info("No candidate edges available for surrogate ranking.")
 
     with st.expander("Node Structural Risk Features"):
         features_df = pd.DataFrame(compute_node_risk_features(graph))
-        st.dataframe(features_df, use_container_width=True, hide_index=True)
+        st.dataframe(features_df, width="stretch", hide_index=True)
 
 with tab_scripts:
     st.subheader("Exportable Reports & Safe PowerShell Scripts")
@@ -426,7 +428,7 @@ with tab_scripts:
         file_name="remediate.ps1",
         mime="text/plain",
         key="dl_remediate_ps1",
-        use_container_width=True,
+        width="stretch",
     )
     dl2.download_button(
         label="Download rollback.ps1",
@@ -434,7 +436,7 @@ with tab_scripts:
         file_name="rollback.ps1",
         mime="text/plain",
         key="dl_rollback_ps1",
-        use_container_width=True,
+        width="stretch",
     )
     dl3.download_button(
         label="Download Plan (CSV)",
@@ -442,7 +444,7 @@ with tab_scripts:
         file_name="shadowcut_plan.csv",
         mime="text/csv",
         key="dl_csv_btn",
-        use_container_width=True,
+        width="stretch",
     )
     dl4.download_button(
         label="Download Report (JSON)",
@@ -450,7 +452,7 @@ with tab_scripts:
         file_name="shadowcut_report.json",
         mime="application/json",
         key="dl_json_btn",
-        use_container_width=True,
+        width="stretch",
     )
 
     with st.expander("Preview remediate.ps1", expanded=False):
