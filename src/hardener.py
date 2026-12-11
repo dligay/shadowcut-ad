@@ -1,7 +1,10 @@
-"""Budgeted attack-path interdiction heuristics and structural node features for BloodHound-style AD graphs."""
+"""Budgeted attack-path interdiction heuristics, exact MILP solver, and structural node features for BloodHound-style AD graphs."""
 
 from collections import Counter
+from itertools import islice
 import networkx as nx
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, milp
 
 
 def build_sample_ad_graph() -> nx.DiGraph:
@@ -275,6 +278,168 @@ def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
 
     features.sort(key=lambda row: row["structural_risk_score"], reverse=True)
     return features
+
+
+def _collect_simple_paths(
+    G: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    max_steps: int = 6,
+    sources: list[str] | set[str] | None = None,
+    max_paths: int = 512,
+) -> list[list[tuple[str, str]]]:
+    """Enumerate directed simple edge-paths from sources to target up to max_steps."""
+    if target not in G:
+        return []
+
+    if sources is not None:
+        source_nodes = [n for n in sources if n in G and n != target]
+    else:
+        source_nodes = [n for n in G.nodes() if n != target]
+
+    paths: list[list[tuple[str, str]]] = []
+    seen_edge_tuples: set[tuple[tuple[str, str], ...]] = set()
+
+    for src in source_nodes:
+        for node_path in islice(
+            nx.all_simple_paths(G, source=src, target=target, cutoff=max_steps),
+            max_paths,
+        ):
+            edge_path = [(node_path[i], node_path[i + 1]) for i in range(len(node_path) - 1)]
+            edge_key = tuple(edge_path)
+            if edge_path and edge_key not in seen_edge_tuples:
+                seen_edge_tuples.add(edge_key)
+                paths.append(edge_path)
+                if len(paths) >= max_paths:
+                    return paths
+    return paths
+
+
+def find_optimal_milp_cuts(
+    G: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    max_budget: float = 5.0,
+    max_steps: int = 6,
+    sources: list[str] | set[str] | None = None,
+    max_paths: int = 512,
+) -> dict:
+    """
+    Exact Mixed-Integer Linear Programming (MILP) solver for budgeted attack-path interdiction.
+    """
+    paths = _collect_simple_paths(
+        G,
+        target=target,
+        max_steps=max_steps,
+        sources=sources,
+        max_paths=max_paths,
+    )
+    total_paths = len(paths)
+
+    if total_paths == 0 or max_budget <= 0:
+        return {
+            "strategy": "Exact MILP (Optimum)",
+            "cut_edges": [],
+            "paths_before": total_paths,
+            "paths_after": total_paths,
+            "paths_cut": 0,
+            "total_cost": 0.0,
+            "budget": max_budget,
+            "solver_status": "trivial",
+        }
+
+    candidate_edges: list[tuple[str, str]] = []
+    edge_to_idx: dict[tuple[str, str], int] = {}
+    for path in paths:
+        for u, v in path:
+            if (u, v) not in edge_to_idx:
+                edge_data = G.get_edge_data(u, v, default={})
+                if edge_data.get("immutable", False) or edge_data.get("protected", False):
+                    continue
+                edge_to_idx[(u, v)] = len(candidate_edges)
+                candidate_edges.append((u, v))
+
+    num_edges = len(candidate_edges)
+    num_paths = total_paths
+    num_vars = num_edges + num_paths
+
+    if num_edges == 0:
+        return {
+            "strategy": "Exact MILP (Optimum)",
+            "cut_edges": [],
+            "paths_before": total_paths,
+            "paths_after": total_paths,
+            "paths_cut": 0,
+            "total_cost": 0.0,
+            "budget": max_budget,
+            "solver_status": "no_cuttable_edges",
+        }
+
+    edge_costs = np.array(
+        [float(G.get_edge_data(u, v, default={}).get("cost", 1.0)) for u, v in candidate_edges],
+        dtype=float,
+    )
+
+    eps = 1e-4 / max(float(np.sum(edge_costs)) + 1.0, 1.0)
+
+    c_obj = np.zeros(num_vars, dtype=float)
+    c_obj[:num_edges] = eps * edge_costs
+    c_obj[num_edges:] = -1.0
+
+    integrality = np.ones(num_vars, dtype=int)
+    bounds = Bounds(lb=np.zeros(num_vars, dtype=float), ub=np.ones(num_vars, dtype=float))
+
+    constraints = []
+
+    path_rows = []
+    path_lbs = []
+    path_ubs = []
+    for p_idx, path in enumerate(paths):
+        row = np.zeros(num_vars, dtype=float)
+        has_cuttable = False
+        for u, v in path:
+            e_idx = edge_to_idx.get((u, v))
+            if e_idx is not None:
+                row[e_idx] = 1.0
+                has_cuttable = True
+        if has_cuttable:
+            row[num_edges + p_idx] = -1.0
+            path_rows.append(row)
+            path_lbs.append(0.0)
+            path_ubs.append(np.inf)
+
+    if path_rows:
+        constraints.append(LinearConstraint(np.vstack(path_rows), lb=path_lbs, ub=path_ubs))
+
+    budget_row = np.zeros(num_vars, dtype=float)
+    budget_row[:num_edges] = edge_costs
+    constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget)))
+
+    res = milp(c=c_obj, integrality=integrality, bounds=bounds, constraints=constraints)
+
+    cut_edges: list[tuple[str, str]] = []
+    total_cost = 0.0
+    if res.x is not None:
+        x_sol = res.x[:num_edges]
+        for idx, (u, v) in enumerate(candidate_edges):
+            if x_sol[idx] > 0.5:
+                cut_edges.append((u, v))
+                total_cost += edge_costs[idx]
+
+    cut_set = set(cut_edges)
+    remaining_paths = sum(
+        1 for path in paths if not any((u, v) in cut_set for u, v in path)
+    )
+    paths_cut = total_paths - remaining_paths
+
+    return {
+        "strategy": "Exact MILP (Optimum)",
+        "cut_edges": cut_edges,
+        "paths_before": total_paths,
+        "paths_after": remaining_paths,
+        "paths_cut": paths_cut,
+        "total_cost": round(float(total_cost), 4),
+        "budget": max_budget,
+        "solver_status": getattr(res, "message", str(res.status)),
+    }
 
 
 if __name__ == "__main__":

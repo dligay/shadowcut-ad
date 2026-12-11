@@ -1,16 +1,20 @@
-from src.bh_loader import get_owned_nodes, load_bloodhound_json
-from src.ml_ranker import find_edges_ml_ranked
-from src.generator import generate_synthetic_ad_graph
+import networkx as nx
+
 from src.benchmark import run_benchmark
-from src.hardener import find_best_edges_within_budget
+from src.bh_loader import get_owned_nodes, load_bloodhound_json
+from src.generator import generate_synthetic_ad_graph
 from src.hardener import (
+    _collect_simple_paths,
     build_sample_ad_graph,
     compute_node_risk_features,
     find_best_edges_to_cut,
+    find_best_edges_within_budget,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
+    find_optimal_milp_cuts,
     get_all_simple_paths_to_target,
 )
+from src.ml_ranker import find_edges_ml_ranked
 
 
 def test_sample_graph_reduces_attack_paths():
@@ -51,8 +55,6 @@ def test_bloodhound_universal_json_loader():
     g = load_bloodhound_json(sample_json, target_label="DOMAIN_ADMINS")
     paths = get_all_simple_paths_to_target(g, "DOMAIN_ADMINS")
     assert paths == [["u1", "DOMAIN_ADMINS"]]
-    from src.benchmark import run_benchmark
-from src.hardener import find_best_edges_within_budget
 
 
 def test_budget_plan_respects_max_budget():
@@ -65,7 +67,6 @@ def test_budget_plan_respects_max_budget():
 def test_benchmark_returns_three_strategies():
     rows = run_benchmark(seeds=[42, 7], steps=2)
     assert len(rows) == 3
-    from src.ml_ranker import find_edges_ml_ranked
 
 
 def test_ml_ranker_produces_plan():
@@ -149,3 +150,108 @@ def test_small_synthetic_graph_and_benchmark_no_keyerror():
         extra_edges=0,
     )
     assert len(rows) == 3
+
+
+def test_milp_respects_budget_and_sources():
+    G = nx.DiGraph()
+    G.add_edge("src_a", "piv_1", cost=2.0)
+    G.add_edge("piv_1", "DOMAIN_ADMINS", cost=2.0)
+    G.add_edge("src_b", "piv_2", cost=5.0)
+    G.add_edge("piv_2", "DOMAIN_ADMINS", cost=2.0)
+
+    plan = find_optimal_milp_cuts(
+        G,
+        target="DOMAIN_ADMINS",
+        max_budget=2.5,
+        max_steps=4,
+        sources=["src_a"],
+    )
+    assert plan["total_cost"] <= 2.5 + 1e-6
+    assert plan["paths_after"] == 0
+    assert ("piv_2", "DOMAIN_ADMINS") not in plan["cut_edges"]
+
+
+def test_milp_beats_greedy_on_trap_graph():
+    G = nx.DiGraph()
+    G.add_edge("a1", "hub", cost=1.0)
+    G.add_edge("a2", "hub", cost=1.0)
+    G.add_edge("hub", "trap", cost=2.0)
+    G.add_edge("trap", "DOMAIN_ADMINS", cost=5.0)
+
+    G.add_edge("b1", "alt1", cost=1.0)
+    G.add_edge("b3", "alt1", cost=1.0)
+    G.add_edge("alt1", "DOMAIN_ADMINS", cost=1.0)
+
+    G.add_edge("b2", "alt2", cost=1.0)
+    G.add_edge("b4", "alt2", cost=1.0)
+    G.add_edge("alt2", "DOMAIN_ADMINS", cost=1.0)
+
+    milp_plan = find_optimal_milp_cuts(G, target="DOMAIN_ADMINS", max_budget=2.0, max_steps=5)
+    assert milp_plan["total_cost"] <= 2.0 + 1e-6
+    assert milp_plan["paths_cut"] >= 4
+
+    greedy_steps = find_best_edges_within_budget(
+        G, target="DOMAIN_ADMINS", max_budget=2.0, max_steps=5
+    )
+    initial_paths = len(_collect_simple_paths(G, target="DOMAIN_ADMINS", max_steps=5))
+    greedy_paths_cut = (
+        initial_paths - greedy_steps[-1]["remaining_paths_after_cut"]
+        if greedy_steps
+        else 0
+    )
+    assert milp_plan["paths_cut"] >= greedy_paths_cut
+
+from src.benchmark import compute_optimality_gap_pct
+
+
+def test_optimality_gap_pct_calculation():
+    assert compute_optimality_gap_pct(10, 10) == 0.0
+    assert compute_optimality_gap_pct(0, 0) == 0.0
+    assert compute_optimality_gap_pct(10, 0) == 100.0
+    assert compute_optimality_gap_pct(8, 6) == 25.0
+
+
+def test_benchmark_include_exact_and_gap():
+    rows = run_benchmark(seeds=[42, 7], steps=2, include_exact=True)
+    names = {row["strategy"] for row in rows}
+    assert "Exact MILP (Optimum)" in names
+    for row in rows:
+        assert "avg_optimality_gap_pct" in row
+        assert "std_optimality_gap_pct" in row
+        assert 0.0 <= row["avg_optimality_gap_pct"] <= 100.0
+
+
+def test_scalability_stress_owned_and_dense_graphs():
+    owned_rows = run_benchmark(
+        seeds=[42, 7],
+        steps=3,
+        max_steps=4,
+        num_users=25,
+        num_groups=5,
+        num_computers=8,
+        extra_edges=25,
+        use_owned_sources=True,
+        include_ml=False,
+        include_exact=True,
+    )
+    assert len(owned_rows) == 4
+    milp_owned = next(r for r in owned_rows if r["strategy"] == "Exact MILP (Optimum)")
+    assert milp_owned["avg_optimality_gap_pct"] == 0.0
+    assert milp_owned["avg_runtime_ms"] < 2000.0
+
+    dense_rows = run_benchmark(
+        seeds=[42],
+        steps=2,
+        max_steps=3,
+        num_users=45,
+        num_groups=8,
+        num_computers=12,
+        extra_edges=30,
+        use_owned_sources=False,
+        include_ml=False,
+        include_exact=True,
+    )
+    assert len(dense_rows) == 4
+    for row in dense_rows:
+        assert 0.0 <= row["avg_optimality_gap_pct"] <= 100.0
+        assert row["avg_runtime_ms"] < 5000.0
