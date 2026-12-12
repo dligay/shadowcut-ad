@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
-from src.benchmark import run_benchmark
+from src.benchmark import compute_optimality_gap_pct, run_benchmark
 from src.bh_loader import (
     get_owned_nodes,
     load_bloodhound_json,
@@ -19,6 +19,7 @@ from src.hardener import (
     find_best_edges_within_budget,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
+    find_optimal_milp_cuts,
     get_all_simple_paths_to_target,
 )
 from src.ml_ranker import find_edges_ml_ranked
@@ -155,7 +156,7 @@ st.markdown(
 st.title("ShadowCut-AD")
 st.caption(
     "Active Directory privilege-escalation workbench for cost-optimal edge cuts, "
-    "multi-source owned entry tracking, and safe PowerShell remediation."
+    "exact MILP baselines, multi-source owned entry tracking, and safe PowerShell remediation."
 )
 
 # --- Sidebar Controls ---
@@ -261,6 +262,13 @@ unweighted_plan = find_edges_greedy_unweighted(
 cheapest_plan = find_edges_cheapest_first(
     graph, target=target_node, max_steps=steps, sources=active_sources
 )
+milp_plan = find_optimal_milp_cuts(
+    graph,
+    target=target_node,
+    max_budget=max_budget if use_budget else None,
+    max_steps=steps,
+    sources=active_sources,
+)
 
 remaining_count = (
     weighted_plan[-1]["remaining_paths_after_cut"] if weighted_plan else initial_count
@@ -268,6 +276,12 @@ remaining_count = (
 paths_removed = max(0, initial_count - remaining_count)
 total_cost = round(sum(item["cost"] for item in weighted_plan), 2)
 efficiency = round(paths_removed / total_cost, 2) if total_cost > 0 else 0.0
+
+milp_info = milp_plan if isinstance(milp_plan, dict) else {}
+milp_remaining = int(milp_info.get("paths_after", initial_count))
+milp_removed = int(milp_info.get("paths_cut", max(0, initial_count - milp_remaining)))
+milp_cost = round(float(milp_info.get("total_cost", 0.0)), 2)
+optimality_gap_pct = compute_optimality_gap_pct(milp_removed, paths_removed)
 
 # --- KPI Metric Cards ---
 k1, k2, k3, k4, k5 = st.columns(5, gap="medium")
@@ -306,6 +320,7 @@ with tab_topology:
             <span>Target: <strong>{target_node}</strong></span>
             <span>Scope: <strong>{scope_label}</strong></span>
             <span>Status: <span class="{remaining_cls}">{remaining_count} Remaining Path(s) After {len(weighted_plan)} Cut(s)</span></span>
+            <span>MILP Gap: <strong>{optimality_gap_pct:.2f}%</strong></span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -371,18 +386,39 @@ with tab_benchmark:
             vals.append(vals[-1])
         return vals[: steps + 1]
 
+    def _series_for_milp(milp_dict: dict) -> list[int]:
+        if not isinstance(milp_dict, dict):
+            return [initial_count] * (steps + 1)
+        after = int(milp_dict.get("paths_after", initial_count))
+        return [initial_count] + [after] * steps
+
     compare_df = pd.DataFrame(
         {
             "Step": list(range(steps + 1)),
             "ShadowCut (hits/cost)": _series_for_plan(weighted_plan),
             "Baseline Hits": _series_for_plan(unweighted_plan),
             "Baseline Cheapest": _series_for_plan(cheapest_plan),
+            "Exact MILP (Optimum)": _series_for_milp(milp_plan),
         }
     ).set_index("Step")
     st.line_chart(compare_df)
 
+    st.caption(
+        f"Exact MILP severed {milp_removed}/{initial_count} paths (cost={milp_cost}) | "
+        f"ShadowCut optimality gap on current graph: {optimality_gap_pct:.2f}%"
+    )
+
+    milp_edges = milp_info.get("cut_edges", [])
+    if milp_edges:
+        with st.expander("Exact MILP Optimal Edge Cuts", expanded=False):
+            st.dataframe(
+                pd.DataFrame([{"edge": f"{u} -> {v}"} for u, v in milp_edges]),
+                width="stretch",
+                hide_index=True,
+            )
+
     st.subheader("Multi-Seed Strategy Benchmark")
-    bench_rows = run_benchmark(steps=steps, include_ml=True)
+    bench_rows = run_benchmark(steps=steps, include_ml=True, include_exact=True)
     st.dataframe(pd.DataFrame(bench_rows), width="stretch", hide_index=True)
 
     st.subheader("Surrogate Edge Risk Ranking (RandomForest)")
@@ -415,7 +451,11 @@ with tab_scripts:
             "remaining_paths": remaining_count,
             "total_cost_shadowcut": total_cost,
             "cost_efficiency": efficiency,
+            "exact_milp_removed": milp_removed,
+            "exact_milp_cost": milp_cost,
+            "shadowcut_optimality_gap_pct": optimality_gap_pct,
             "plan": weighted_plan,
+            "milp_plan": milp_plan,
         },
         indent=2,
         ensure_ascii=False,

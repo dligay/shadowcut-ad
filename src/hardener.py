@@ -317,7 +317,7 @@ def _collect_simple_paths(
 def find_optimal_milp_cuts(
     G: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
-    max_budget: float = 5.0,
+    max_budget: float | None = 5.0,
     max_steps: int = 6,
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
@@ -334,7 +334,7 @@ def find_optimal_milp_cuts(
     )
     total_paths = len(paths)
 
-    if total_paths == 0 or max_budget <= 0:
+    if total_paths == 0 or (max_budget is not None and max_budget <= 0):
         return {
             "strategy": "Exact MILP (Optimum)",
             "cut_edges": [],
@@ -409,9 +409,10 @@ def find_optimal_milp_cuts(
     if path_rows:
         constraints.append(LinearConstraint(np.vstack(path_rows), lb=path_lbs, ub=path_ubs))
 
-    budget_row = np.zeros(num_vars, dtype=float)
-    budget_row[:num_edges] = edge_costs
-    constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget)))
+    if max_budget is not None:
+        budget_row = np.zeros(num_vars, dtype=float)
+        budget_row[:num_edges] = edge_costs
+        constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget)))
 
     res = milp(c=c_obj, integrality=integrality, bounds=bounds, constraints=constraints)
 
