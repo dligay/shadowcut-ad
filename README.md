@@ -16,7 +16,6 @@ In the AD attack-graph hardening literature (shortest-path / minimum-cut blockin
   - **Baseline Cheapest:** selects minimum-cost edges participating in active attack paths.
   - **Budget-Constrained Interdiction (`find_best_edges_within_budget`):** enforces a cumulative remediation cost cap across `owned` or all-node scopes.
   - **Exact MILP Solver (`find_optimal_milp_cuts`):** solves budgeted path-interdiction via `scipy.optimize.milp` over simple paths up to `max_steps` while respecting protected/immutable edges and budget constraints.
-  - **Exact MILP Solver (`find_optimal_milp_cuts`):** solves budgeted path-interdiction via `scipy.optimize.milp` over simple paths up to `max_steps` while respecting protected/immutable edges and budget constraints.
 - **Feature-Based Edge Risk Scoring / Surrogate Ranking (`src/ml_ranker.py`):** extracts tabular structural and relation features (`cost`, `hits`, relation risk weight, endpoint in/out degrees, target proximity bonus) and trains a `RandomForestRegressor` surrogate model (with a deterministic heuristic fallback when `scikit-learn` is unavailable) to rank candidate edges for interdiction.
 - **Safe PowerShell Remediation & Visualization (`src/remediation_gen.py`, `src/visualizer.py`, `app.py`):**
   - Generates dry-run (`-WhatIf`) `remediate.ps1` and reverse-ordered `rollback.ps1` scripts with ACL backup hints (`Export-Clixml`), without executing live AD mutations.
@@ -46,8 +45,12 @@ shadowcut-ad/
 │   ├── graph_risk.py       # Model dependency & fine-tuning lineage risk propagation
 │   └── cli.py              # CLI audit report exporter (Markdown / JSON)
 └── test/
-    ├── test_hardener.py    # Active Directory hardener tests (pytest)
-    └── test_ai_supply_chain.py  # AI supply-chain security tests (pytest)
+    ├── test_hardener.py         # Active Directory hardener
+    ├── test_service.py          # analyze() and exported plans
+    ├── test_remediation.py      # PowerShell script generation and injection safety
+    ├── test_ui.py               # Streamlit app in both languages
+    ├── test_launcher.py         # Windows launcher server
+    └── test_ai_supply_chain.py  # AI supply-chain security
 ```
 
 ## Setup & Usage
@@ -150,22 +153,6 @@ python -m src.benchmark --steps 3 --include-exact
 | Baseline Hits (unweighted) | 100.0 ± 0.0 | 0.0 ± 0.0 | 3.95 ± 1.65 | 0.771 ± 0.495 | 0.22 ± 0.08 |
 | Baseline Cheapest (min cost) | 100.0 ± 0.0 | 0.0 ± 0.0 | 4.45 ± 2.37 | 0.714 ± 0.445 | 0.23 ± 0.13 |
 | Surrogate Ranker (RandomForest) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.06 ± 0.65 | 0.537 ± 0.317 | 27.48 ± 8.85 |
-
-### Exact MILP Interdiction & Optimality Gap
-
-When `include_exact=True` is enabled, strategies are evaluated over the same bounded simple-path set up to `max_steps` against an exact MILP solution (`find_optimal_milp_cuts` via `scipy.optimize.milp`) under a reference remediation budget, reporting `optimality_gap_pct`:
-
-$$\text{Gap (\%)} = \max\left(0, \frac{\text{Cut}_{\text{MILP}} - \text{Cut}_{\text{strategy}}}{\text{Cut}_{\text{MILP}}}\right) \times 100$$
-
-**Multi-Seed Benchmark with Exact MILP (`steps=3`, `seeds=15`, `59.2 ± 26.4` initial paths):**
-
-| Strategy | Reduction (%) | Remaining Paths | Total Cost | Efficiency (paths/cost) | Gap (%) | Runtime (ms) |
-|---|---:|---:|---:|---:|---:|---:|
-| ShadowCut (`hits/cost`) | 99.4 ± 2.2 | 0.3 ± 1.3 | 5.71 ± 1.06 | 10.762 ± 5.447 | 0.56 ± 2.15 | 2.95 ± 0.95 |
-| Baseline Hits (unweighted) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.0 ± 0.0 | 11.84 ± 5.281 | 0.0 ± 0.0 | 2.59 ± 0.76 |
-| Baseline Cheapest (min cost) | 10.8 ± 5.0 | 53.3 ± 25.3 | 3.27 ± 0.14 | 1.79 ± 0.827 | 89.16 ± 4.96 | 5.34 ± 1.78 |
-| Surrogate Ranker (RandomForest) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.66 ± 0.99 | 10.866 ± 5.392 | 0.0 ± 0.0 | 33.26 ± 11.78 |
-| Exact MILP (Optimum) | 100.0 ± 0.0 | 0.0 ± 0.0 | 5.0 ± 0.0 | 11.84 ± 5.281 | 0.0 ± 0.0 | 7.18 ± 1.44 |
 
 ### Exact MILP Interdiction & Optimality Gap
 
