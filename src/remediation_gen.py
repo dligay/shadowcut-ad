@@ -1,123 +1,156 @@
-"""Safe, reviewable PowerShell remediation and rollback script generator for AD edge cuts."""
+"""Safe, reviewable PowerShell remediation and rollback script generator for AD edge cuts.
+
+Graph data comes from untrusted BloodHound JSON. It enters a script in one way only: as a
+single-quoted literal assigned to a variable (see _ps_literal). Every other line, comments
+included, is a constant that refers to those variables.
+"""
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import datetime, timezone
 
+# Windows PowerShell 5.1 reads BOM-less files as ANSI, where bytes of ordinary Cyrillic letters
+# turn into quote characters and end a literal early. Always save scripts with this encoding.
+SCRIPT_ENCODING = "utf-8-sig"
 
-def _ps_escape(value: str) -> str:
-    """Escape a string for safe inclusion inside PowerShell double quotes."""
-    return value.replace("`", "``").replace('"', '`"').replace("$", "`$")
+# PowerShell accepts typographic single quotes as string delimiters too
+_SINGLE_QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
+# Control, invisible/bidi, surrogate, and line/paragraph separator characters
+_UNSAFE_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 
 
-def _parse_edge(edge_label: str) -> tuple[str, str]:
-    """Split 'src -> dst' into (src, dst)."""
-    if " -> " in edge_label:
-        src, dst = edge_label.split(" -> ", 1)
-        return src.strip(), dst.strip()
-    return edge_label.strip(), "UNKNOWN_TARGET"
+def _is_safe(value: str) -> bool:
+    return bool(value) and not any(unicodedata.category(c) in _UNSAFE_CATEGORIES for c in value)
+
+
+def _ps_literal(value: str) -> str:
+    """Quote a value as a verbatim PowerShell string: no $, backtick, or $() expansion."""
+    printable = "".join(c if _is_safe(c) else "?" for c in value)
+    return "'" + _SINGLE_QUOTES.sub(r"\1\1", printable) + "'"
+
+
+def _parse_edge(edge_label: str) -> tuple[str, str] | None:
+    """Split 'src -> dst'. None if a name is unsafe or the split is ambiguous."""
+    src, arrow, dst = (part.strip() for part in edge_label.partition(" -> "))
+    if not arrow or "->" in src or "->" in dst or not (_is_safe(src) and _is_safe(dst)):
+        return None
+    return src, dst
+
+
+def _step_header(title: str, color: str, step: int, src: str, dst: str, relation: str) -> list[str]:
+    return [
+        f"$src = {_ps_literal(src)}",
+        f"$dst = {_ps_literal(dst)}",
+        f"$relation = {_ps_literal(relation)}",
+        f"Write-Host ('[{title} {step}] {{0}}: {{1}} -> {{2}}' -f $relation, $src, $dst) -ForegroundColor {color}",
+    ]
+
+
+def _skipped_block(title: str, step: int, edge_label: str) -> list[str]:
+    """No commands for a step whose principals cannot be identified reliably."""
+    return [
+        f"# --- {title} {step}: SKIPPED ---",
+        f"$edge = {_ps_literal(edge_label)}",
+        f"Write-Host ('[{title} {step}] SKIPPED, unsafe or ambiguous name, review manually: {{0}}' -f $edge) -ForegroundColor Red",
+        "",
+    ]
+
+
+def _notice(text: str) -> str:
+    """Yellow reminder. `text` is a constant using {0}=relation, {1}=source, {2}=destination."""
+    return f"Write-Host ('  {text}' -f $relation, $src, $dst) -ForegroundColor Yellow"
 
 
 def _remediate_block(step: int, src: str, dst: str, relation: str, cost: float) -> list[str]:
-    s_esc = _ps_escape(src)
-    d_esc = _ps_escape(dst)
     lines = [
-        f"# --- Step {step}: Sever [{src}] --({relation})--> [{dst}] (cost={cost}) ---",
-        f'Write-Host "[Step {step}] Reviewing {relation}: {s_esc} -> {d_esc}" -ForegroundColor Cyan',
+        f"# --- Step {step}: Sever edge (cost={cost}) ---",
+        *_step_header("Step", "Cyan", step, src, dst, relation),
     ]
 
     if relation == "MemberOf":
         lines.extend(
             [
-                f'# Pre-change check: Get-ADGroupMember -Identity "{d_esc}" | Where-Object {{ $_.SamAccountName -eq "{s_esc}" }}',
-                f'Remove-ADGroupMember -Identity "{d_esc}" -Members "{s_esc}" -Confirm:$false -WhatIf',
+                "# Pre-change check: Get-ADGroupMember -Identity $dst | Where-Object { $_.SamAccountName -eq $src }",
+                "Remove-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf",
                 "# Remove -WhatIf above after change-window approval to apply.",
             ]
         )
     elif relation in {"GenericAll", "WriteDACL", "DCSync"}:
         lines.extend(
             [
-                f'# ACL / Replication Privilege Review ({relation}):',
-                f'# 1) Inspect ACL: $dn = (Get-ADObject -Filter "Name -eq \'{d_esc}\'").DistinguishedName; (Get-Acl "AD:$dn").Access | Where-Object {{ $_.IdentityReference -match "{s_esc}" }}',
-                f'# 2) Backup ACL before modifying: (Get-Acl "AD:$dn") | Export-Clixml ".\\backup_step{step}_{d_esc}.xml"',
-                f'# 3) Remove ACE via ADUC / dsacls / Set-Acl after owner sign-off (dry-run placeholder):',
-                f'Write-Host "  [MANUAL ACL REVIEW REQUIRED] Revoke {relation} for {s_esc} on {d_esc}" -ForegroundColor Yellow',
+                "# ACL / Replication Privilege Review:",
+                "# 1) Inspect ACL: $dn = (Get-ADObject -Filter 'Name -eq $dst').DistinguishedName; (Get-Acl \"AD:$dn\").Access | Where-Object { ([string]$_.IdentityReference).Contains($src) }",
+                f"# 2) Backup ACL before modifying: (Get-Acl \"AD:$dn\") | Export-Clixml '.\\backup_step{step}.xml'",
+                "# 3) Remove ACE via ADUC / dsacls / Set-Acl after owner sign-off (dry-run placeholder):",
+                _notice("[MANUAL ACL REVIEW REQUIRED] Revoke {0} for {1} on {2}"),
             ]
         )
     elif relation in {"AdminTo", "CanRDP"}:
-        group_hint = "Administrators" if relation == "AdminTo" else "Remote Desktop Users"
+        group = "Administrators" if relation == "AdminTo" else "Remote Desktop Users"
         lines.extend(
             [
-                f'# Local privilege review on computer "{d_esc}" ({group_hint}):',
-                f'# Invoke-Command -ComputerName "{d_esc}" -ScriptBlock {{ Remove-LocalGroupMember -Group "{group_hint}" -Member "{s_esc}" -WhatIf }}',
-                f'Write-Host "  [GPO / LOCAL GROUP REVIEW] Remove {s_esc} from {group_hint} on {d_esc}" -ForegroundColor Yellow',
+                "# Local privilege review on the destination computer:",
+                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Remove-LocalGroupMember -Group '{group}' -Member $using:src -WhatIf }}",
+                _notice(f"[GPO / LOCAL GROUP REVIEW] Remove {{1}} from {group} on {{2}}"),
             ]
         )
     elif relation == "HasSession":
         lines.extend(
             [
-                f'# Session hygiene & Tiering enforcement between "{src}" and "{dst}":',
-                f'# Enforce Authentication Policy Silos / Protected Users for "{d_esc}" and terminate stale sessions on "{s_esc}".',
-                f'Write-Host "  [SESSION HYGIENE] Restrict interactive/delegated logons for {d_esc} on {s_esc}" -ForegroundColor Yellow',
+                "# Enforce Authentication Policy Silos / Protected Users for $dst and terminate stale sessions on $src.",
+                _notice("[SESSION HYGIENE] Restrict interactive/delegated logons for {2} on {1}"),
             ]
         )
     elif relation == "AllowedToDelegate":
         lines.extend(
             [
-                f'# Constrained / Unconstrained Delegation review on "{s_esc}" -> "{d_esc}":',
-                f'# Get-ADComputer -Identity "{s_esc}" -Properties msDS-AllowedToDelegateTo',
-                f'# Set-ADComputer -Identity "{s_esc}" -Clear "msDS-AllowedToDelegateTo" -WhatIf',
-                f'Write-Host "  [DELEGATION REVIEW] Audit and scope delegation from {s_esc} to {d_esc}" -ForegroundColor Yellow',
+                "# Constrained / Unconstrained Delegation review:",
+                "# Get-ADComputer -Identity $src -Properties msDS-AllowedToDelegateTo",
+                "# Set-ADComputer -Identity $src -Clear 'msDS-AllowedToDelegateTo' -WhatIf",
+                _notice("[DELEGATION REVIEW] Audit and scope delegation from {1} to {2}"),
             ]
         )
     else:
-        lines.extend(
-            [
-                f'# Generic relation review ({relation}): inspect permissions between "{s_esc}" and "{d_esc}".',
-                f'Write-Host "  [REVIEW] Validate and revoke {relation} from {s_esc} to {d_esc}" -ForegroundColor Yellow',
-            ]
-        )
+        lines.append(_notice("[REVIEW] Validate and revoke {0} from {1} to {2}"))
 
     lines.append("")
     return lines
 
 
 def _rollback_block(step: int, src: str, dst: str, relation: str) -> list[str]:
-    s_esc = _ps_escape(src)
-    d_esc = _ps_escape(dst)
     lines = [
-        f"# --- Rollback Step {step}: Restore [{src}] --({relation})--> [{dst}] ---",
-        f'Write-Host "[Rollback {step}] Restoring {relation}: {s_esc} -> {d_esc}" -ForegroundColor Magenta',
+        f"# --- Rollback Step {step}: Restore edge ---",
+        *_step_header("Rollback", "Magenta", step, src, dst, relation),
     ]
 
     if relation == "MemberOf":
         lines.extend(
             [
-                f'Add-ADGroupMember -Identity "{d_esc}" -Members "{s_esc}" -Confirm:$false -WhatIf',
+                "Add-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf",
                 "# Remove -WhatIf above only if rollback is authorized.",
             ]
         )
     elif relation in {"GenericAll", "WriteDACL", "DCSync"}:
         lines.extend(
             [
-                f'# Restore backed-up ACL from Export-Clixml snapshot:',
-                f'# $acl = Import-Clixml ".\\backup_step{step}_{d_esc}.xml"; Set-Acl -Path "AD:$dn" -AclObject $acl -WhatIf',
-                f'Write-Host "  [MANUAL ACL ROLLBACK] Restore ACL backup for {d_esc} ({s_esc})" -ForegroundColor Yellow',
+                "# Restore backed-up ACL from Export-Clixml snapshot:",
+                f"# $dn = (Get-ADObject -Filter 'Name -eq $dst').DistinguishedName; $acl = Import-Clixml '.\\backup_step{step}.xml'; Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
+                _notice("[MANUAL ACL ROLLBACK] Restore ACL backup for {2} ({1})"),
             ]
         )
     elif relation in {"AdminTo", "CanRDP"}:
-        group_hint = "Administrators" if relation == "AdminTo" else "Remote Desktop Users"
+        group = "Administrators" if relation == "AdminTo" else "Remote Desktop Users"
         lines.extend(
             [
-                f'# Invoke-Command -ComputerName "{d_esc}" -ScriptBlock {{ Add-LocalGroupMember -Group "{group_hint}" -Member "{s_esc}" -WhatIf }}',
-                f'Write-Host "  [GPO / LOCAL GROUP ROLLBACK] Re-add {s_esc} to {group_hint} on {d_esc}" -ForegroundColor Yellow',
+                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Add-LocalGroupMember -Group '{group}' -Member $using:src -WhatIf }}",
+                _notice(f"[GPO / LOCAL GROUP ROLLBACK] Re-add {{1}} to {group} on {{2}}"),
             ]
         )
     else:
-        lines.extend(
-            [
-                f'Write-Host "  [MANUAL ROLLBACK] Restore {relation} from {s_esc} to {d_esc} using pre-change snapshot" -ForegroundColor Yellow',
-            ]
+        lines.append(
+            _notice("[MANUAL ROLLBACK] Restore {0} from {1} to {2} using pre-change snapshot")
         )
 
     lines.append("")
@@ -131,54 +164,59 @@ def generate_remediation_scripts(
     """
     Generate safe, reviewable PowerShell scripts ('remediate.ps1' and 'rollback.ps1')
     for a ShadowCut-AD remediation plan. All mutating cmdlets default to -WhatIf.
+    Save the returned text with SCRIPT_ENCODING.
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    target_esc = _ps_escape(target)
+    preamble = [
+        "Import-Module ActiveDirectory -ErrorAction SilentlyContinue",
+        "$ErrorActionPreference = 'Stop'",
+        f"$target = {_ps_literal(target)}",
+        "Write-Host ('Target: {0}' -f $target)",
+        "",
+    ]
 
     remediate_lines = [
         "<#",
         "  ShadowCut-AD Remediation Script (DRY-RUN / REVIEW MODE)",
-        f"  Target: {target_esc}",
         f"  Generated (UTC): {timestamp}",
         "  Pre-change backup hint:",
         "    - Snapshot AD object ACLs with Export-Clixml or ldifde before removing -WhatIf.",
         "    - Test in a staging OU/domain before production rollout.",
         "#>",
         "",
-        "Import-Module ActiveDirectory -ErrorAction SilentlyContinue",
-        '$ErrorActionPreference = "Stop"',
-        "",
+        *preamble,
     ]
 
     rollback_lines = [
         "<#",
         "  ShadowCut-AD Rollback Script (DRY-RUN / REVIEW MODE)",
-        f"  Target: {target_esc}",
         f"  Generated (UTC): {timestamp}",
         "  Note: Applies steps in reverse order using -WhatIf by default.",
         "#>",
         "",
-        "Import-Module ActiveDirectory -ErrorAction SilentlyContinue",
-        '$ErrorActionPreference = "Stop"',
-        "",
+        *preamble,
     ]
 
     if not plan:
-        remediate_lines.append('Write-Host "No remediation steps in current plan." -ForegroundColor Green')
-        rollback_lines.append('Write-Host "No rollback steps required." -ForegroundColor Green')
-    else:
-        for item in plan:
-            step = int(item.get("step", 0))
-            src, dst = _parse_edge(str(item.get("edge", "")))
-            relation = str(item.get("relation", "Unknown"))
-            cost = float(item.get("cost", 0.0))
-            remediate_lines.extend(_remediate_block(step, src, dst, relation, cost))
+        remediate_lines.append("Write-Host 'No remediation steps in current plan.' -ForegroundColor Green")
+        rollback_lines.append("Write-Host 'No rollback steps required.' -ForegroundColor Green")
 
-        for item in reversed(plan):
-            step = int(item.get("step", 0))
-            src, dst = _parse_edge(str(item.get("edge", "")))
-            relation = str(item.get("relation", "Unknown"))
-            rollback_lines.extend(_rollback_block(step, src, dst, relation))
+    rollback_blocks: list[list[str]] = []
+    for item in plan:
+        step = int(item.get("step", 0))
+        label = str(item.get("edge", ""))
+        relation = str(item.get("relation", "Unknown"))
+        cost = float(item.get("cost", 0.0))
+        edge = _parse_edge(label)
+        if edge is None:
+            remediate_lines.extend(_skipped_block("Step", step, label))
+            rollback_blocks.append(_skipped_block("Rollback", step, label))
+            continue
+        remediate_lines.extend(_remediate_block(step, *edge, relation, cost))
+        rollback_blocks.append(_rollback_block(step, *edge, relation))
+
+    for block in reversed(rollback_blocks):
+        rollback_lines.extend(block)
 
     return {
         "remediate.ps1": "\n".join(remediate_lines).rstrip() + "\n",

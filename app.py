@@ -23,7 +23,7 @@ from src.hardener import (
     get_all_simple_paths_to_target,
 )
 from src.ml_ranker import find_edges_ml_ranked
-from src.remediation_gen import generate_remediation_scripts
+from src.remediation_gen import SCRIPT_ENCODING, generate_remediation_scripts
 from src.visualizer import render_ad_graph_figure
 
 st.set_page_config(
@@ -464,7 +464,7 @@ with tab_scripts:
     dl1, dl2, dl3, dl4 = st.columns(4)
     dl1.download_button(
         label="Download remediate.ps1",
-        data=scripts["remediate.ps1"].encode("utf-8"),
+        data=scripts["remediate.ps1"].encode(SCRIPT_ENCODING),
         file_name="remediate.ps1",
         mime="text/plain",
         key="dl_remediate_ps1",
@@ -472,7 +472,7 @@ with tab_scripts:
     )
     dl2.download_button(
         label="Download rollback.ps1",
-        data=scripts["rollback.ps1"].encode("utf-8"),
+        data=scripts["rollback.ps1"].encode(SCRIPT_ENCODING),
         file_name="rollback.ps1",
         mime="text/plain",
         key="dl_rollback_ps1",
