@@ -39,21 +39,28 @@ def current_lang() -> str:
     return st.session_state.setdefault("lang", default)
 
 
-def _choice(name: str, label: str, options: list[str], lang: str, fmt: Callable) -> str:
-    """Segmented control that keeps its value when option labels change with the language."""
+def choice(
+    name: str, label: str, options: list[str], lang: str, fmt: Callable, disabled: bool = False
+) -> str:
+    """Segmented control that keeps its value when option labels change with the language.
+
+    Disabled, it returns the first option and remembers the user's choice for later.
+    """
     store = f"choice_{name}"
     value = st.segmented_control(
         label,
         options,
-        default=st.session_state.get(store, options[0]),
+        default=options[0] if disabled else st.session_state.get(store, options[0]),
         format_func=fmt,
         required=True,
-        key=f"{name}_{lang}",
+        key=f"{name}_{lang}_off" if disabled else f"{name}_{lang}",
+        disabled=disabled,
         label_visibility="collapsed",
         width="stretch",
         wrap=False,
     )
-    st.session_state[store] = value
+    if not disabled:
+        st.session_state[store] = value
     return value
 
 
@@ -102,7 +109,7 @@ def render_sidebar(lang: str) -> Settings:
     with st.sidebar:
         with st.container(border=True, key="card_data"):
             _section(1, t(lang, "section_data"))
-            source = _choice(
+            source = choice(
                 "source",
                 t(lang, "section_data"),
                 ["sample", "synthetic", "file"],

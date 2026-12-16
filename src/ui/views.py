@@ -11,12 +11,13 @@ import networkx as nx
 import pandas as pd
 import streamlit as st
 
+from src import service
 from src.benchmark import run_benchmark
 from src.hardener import compute_node_risk_features
 from src.i18n import t
 from src.remediation_gen import SCRIPT_ENCODING, generate_remediation_scripts
 from src.service import Analysis
-from src.ui.sidebar import Settings
+from src.ui.sidebar import Settings, choice
 from src.visualizer import render_attack_paths
 
 MAX_LISTED_PATHS = 200
@@ -126,14 +127,46 @@ def render_threats(analysis: Analysis, lang: str) -> None:
             st.caption(t(lang, "paths_shown", shown=len(shown), total=analysis.initial_count))
 
 
+def _choose_plan(analysis: Analysis, lang: str) -> str:
+    """Pick the plan that every script and report on the tab is built from."""
+    no_exact = analysis.milp_plan is None
+    with st.container(border=True, key="card_export_plan"):
+        st.subheader(t(lang, "export_plan_title"))
+        strategy = choice(
+            "plan",
+            t(lang, "export_plan_title"),
+            ["shadowcut", "milp"],
+            lang,
+            lambda s: t(lang, f"strategy_{s}"),
+            disabled=no_exact,
+        )
+        report = analysis.report(strategy)
+        st.caption(
+            t(
+                lang,
+                "export_plan_summary",
+                cuts=len(report["plan"]),
+                cost=report["total_cost"],
+                left=report["remaining_paths"],
+            )
+        )
+        if no_exact:
+            st.info(
+                t(lang, "milp_off", n=analysis.initial_count, limit=service.MAX_EXACT_PATHS)
+            )
+    return strategy
+
+
 def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
-    if not analysis.plan:
+    strategy = _choose_plan(analysis, lang)
+    plan = analysis.steps(strategy)
+    if not plan:
         st.info(t(lang, "nothing_to_export"))
         return
     if is_demo:
         st.warning(t(lang, "demo_scripts"))
 
-    scripts = generate_remediation_scripts(analysis.plan, target=analysis.target)
+    scripts = generate_remediation_scripts(plan, target=analysis.target)
     scripts_col, reports_col = st.columns(2)
     with scripts_col.container(border=True, key="card_scripts"):
         st.subheader(t(lang, "scripts_title"))
@@ -153,7 +186,7 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
         st.caption(t(lang, "reports_caption"))
         st.download_button(
             t(lang, "dl_csv"),
-            data=pd.DataFrame(analysis.plan).to_csv(index=False).encode("utf-8"),
+            data=pd.DataFrame(plan).to_csv(index=False).encode("utf-8"),
             file_name="shadowcut_plan.csv",
             mime="text/csv",
             key="dl_csv",
@@ -161,7 +194,7 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
         )
         st.download_button(
             t(lang, "dl_json"),
-            data=json.dumps(analysis.report(), indent=2, ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(analysis.report(strategy), indent=2, ensure_ascii=False).encode("utf-8"),
             file_name="shadowcut_report.json",
             mime="application/json",
             key="dl_json",
