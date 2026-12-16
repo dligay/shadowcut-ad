@@ -27,6 +27,7 @@ In the AD attack-graph hardening literature (shortest-path / minimum-cut blockin
 ```text
 shadowcut-ad/
 ├── app.py                  # Interactive Streamlit application
+├── .streamlit/config.toml  # Dark theme and loopback-only server
 ├── requirements.txt        # Python dependencies
 ├── README.md               # Project documentation
 ├── src/
@@ -36,7 +37,10 @@ shadowcut-ad/
 │   ├── benchmark.py        # Multi-seed strategy evaluation & optimality gap
 │   ├── ml_ranker.py        # Tabular feature extraction and RandomForest surrogate ranker
 │   ├── remediation_gen.py  # Safe (-WhatIf) PowerShell remediation & rollback generator
-│   └── visualizer.py       # Graph visualization with highlighted cut edges & owned nodes
+│   ├── service.py          # analyze(): one entry point for every strategy
+│   ├── i18n.py             # English and Russian interface strings
+│   ├── ui/                 # Sidebar, tabs, and styles
+│   └── visualizer.py       # Layered attack-path drawing with highlighted cuts & owned nodes
 ├── ai_supply_chain/        # AI model supply-chain security module
 │   ├── scanner.py          # Static model & manifest inspector (pickle, safetensors, onnx, deps)
 │   ├── graph_risk.py       # Model dependency & fine-tuning lineage risk propagation

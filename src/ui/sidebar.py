@@ -1,0 +1,157 @@
+"""Sidebar: the inputs in working order - data, target and entry points, limits."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import networkx as nx
+import streamlit as st
+
+from src.bh_loader import get_owned_nodes, load_bloodhound_json, parse_uploaded_json_bytes
+from src.generator import generate_synthetic_ad_graph
+from src.hardener import build_sample_ad_graph
+from src.i18n import t
+
+DEFAULT_TARGET = "DOMAIN_ADMINS"
+
+
+@dataclass(frozen=True)
+class GraphData:
+    graph: nx.DiGraph | None  # None: nothing to analyze yet
+    data_id: str  # changes with the data, so target and entry points start afresh
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Settings:
+    source: str  # "file", "synthetic" or "sample"
+    data: GraphData
+    target: str
+    owned: list[str]
+    max_cuts: int
+    max_budget: float | None
+
+
+def current_lang() -> str:
+    default = "ru" if (st.context.locale or "").lower().startswith("ru") else "en"
+    return st.session_state.setdefault("lang", default)
+
+
+def _choice(name: str, label: str, options: list[str], lang: str, fmt: Callable) -> str:
+    """Segmented control that keeps its value when option labels change with the language."""
+    store = f"choice_{name}"
+    value = st.segmented_control(
+        label,
+        options,
+        default=st.session_state.get(store, options[0]),
+        format_func=fmt,
+        required=True,
+        key=f"{name}_{lang}",
+        label_visibility="collapsed",
+        width="stretch",
+        wrap=False,
+    )
+    st.session_state[store] = value
+    return value
+
+
+def _load_file(lang: str) -> GraphData:
+    uploaded = st.file_uploader(t(lang, "bh_upload"), type=["json"], key="bh_json_uploader")
+    if uploaded is None:
+        return GraphData(None, "file-none")
+    raw = uploaded.getvalue()
+    data_id = f"file-{hashlib.sha256(raw).hexdigest()[:16]}"
+    try:
+        graph = load_bloodhound_json(
+            parse_uploaded_json_bytes(raw), target_label=DEFAULT_TARGET
+        )
+    except Exception as exc:  # any malformed export must end as a message, never as demo data
+        return GraphData(None, data_id, error=f"{type(exc).__name__}: {exc}")
+    return GraphData(graph, data_id)
+
+
+def _generate(lang: str) -> GraphData:
+    with st.expander(t(lang, "generator_params")):
+        users = st.slider(t(lang, "users"), 10, 80, 25, key="users_slider")
+        groups = st.slider(t(lang, "groups"), 2, 15, 5, key="groups_slider")
+        computers = st.slider(t(lang, "computers"), 3, 25, 8, key="computers_slider")
+        extra = st.slider(t(lang, "extra_edges"), 0, 50, 15, key="edges_slider")
+        seed = int(
+            st.number_input(
+                t(lang, "seed"), value=42, step=1, key="seed_input", help=t(lang, "seed_help")
+            )
+        )
+    graph = generate_synthetic_ad_graph(
+        num_users=users,
+        num_groups=groups,
+        num_computers=computers,
+        extra_edges=extra,
+        seed=seed,
+    )
+    return GraphData(graph, f"synthetic-{users}-{groups}-{computers}-{extra}-{seed}")
+
+
+def _section(number: int, title: str) -> None:
+    st.markdown(f":red[**{number}**] &nbsp; **{title}**")
+
+
+def render_sidebar(lang: str) -> Settings:
+    target, owned = DEFAULT_TARGET, []
+    with st.sidebar:
+        with st.container(border=True, key="card_data"):
+            _section(1, t(lang, "section_data"))
+            source = _choice(
+                "source",
+                t(lang, "section_data"),
+                ["sample", "synthetic", "file"],
+                lang,
+                lambda s: t(lang, f"source_{s}"),
+            )
+            if source == "file":
+                data = _load_file(lang)
+            elif source == "synthetic":
+                data = _generate(lang)
+            else:
+                data = GraphData(build_sample_ad_graph(), "sample")
+
+        with st.container(border=True, key="card_scope"):
+            _section(2, t(lang, "section_scope"))
+            if data.graph is None:
+                st.caption(t(lang, "scope_pending"))
+            else:
+                nodes = sorted(data.graph.nodes())
+                target = st.selectbox(
+                    t(lang, "target_node"),
+                    nodes,
+                    index=nodes.index(DEFAULT_TARGET),
+                    key=f"target_{data.data_id}",
+                )
+                owned = st.multiselect(
+                    t(lang, "owned_select"),
+                    [n for n in nodes if n != target],
+                    default=get_owned_nodes(data.graph, target_label=target),
+                    key=f"owned_{data.data_id}_{target}",
+                    placeholder=t(lang, "owned_placeholder"),
+                    help=t(lang, "owned_help"),
+                )
+
+        with st.container(border=True, key="card_limits"):
+            _section(3, t(lang, "section_limits"))
+            max_cuts = st.slider(t(lang, "max_cuts"), 1, 10, 4, key="max_cuts_slider")
+            max_budget = None
+            if st.toggle(t(lang, "use_budget"), key="use_budget_toggle"):
+                max_budget = st.slider(
+                    t(lang, "max_budget"), 1.0, 30.0, 8.0, step=0.5, key="max_budget_slider"
+                )
+
+        st.segmented_control(
+            "Language / Язык",
+            ["en", "ru"],
+            format_func={"en": "English", "ru": "Русский"}.get,
+            required=True,
+            key="lang",
+            width="stretch",
+        )
+    return Settings(source, data, target, owned, max_cuts, max_budget)

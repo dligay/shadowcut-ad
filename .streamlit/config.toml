@@ -1,0 +1,31 @@
+# Applies to both ShadowCut-AD.cmd and a plain `streamlit run app.py`.
+
+[server]
+# Attack-graph data must not be reachable from the LAN
+address = "127.0.0.1"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+# Fixed dark theme: it must not follow the light mode of Windows
+[theme]
+base = "dark"
+primaryColor = "#DC2626"
+backgroundColor = "#060606"
+secondaryBackgroundColor = "#161616"
+textColor = "#F5F5F5"
+borderColor = "#262626"
+dataframeBorderColor = "#262626"
+dataframeHeaderBackgroundColor = "#161616"
+baseRadius = "6px"
+# Neutral info boxes: red and amber stay reserved for danger and warnings
+blueBackgroundColor = "#161616"
+blueTextColor = "#F5F5F5"
+showWidgetBorder = true
+
+[theme.sidebar]
+backgroundColor = "#0D0D0D"
+secondaryBackgroundColor = "#161616"
