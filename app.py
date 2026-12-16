@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
-from src.benchmark import compute_optimality_gap_pct, run_benchmark
+from src.benchmark import run_benchmark
 from src.bh_loader import (
     get_owned_nodes,
     load_bloodhound_json,
@@ -15,15 +15,11 @@ from src.generator import generate_synthetic_ad_graph
 from src.hardener import (
     build_sample_ad_graph,
     compute_node_risk_features,
-    find_best_edges_to_cut,
-    find_best_edges_within_budget,
-    find_edges_cheapest_first,
-    find_edges_greedy_unweighted,
-    find_optimal_milp_cuts,
-    get_all_simple_paths_to_target,
 )
+from src.i18n import t
 from src.ml_ranker import find_edges_ml_ranked
 from src.remediation_gen import SCRIPT_ENCODING, generate_remediation_scripts
+from src.service import analyze
 from src.visualizer import render_ad_graph_figure
 
 st.set_page_config(
@@ -152,38 +148,82 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- Header ---
-st.title("ShadowCut-AD")
-st.caption(
-    "Active Directory privilege-escalation workbench for cost-optimal edge cuts, "
-    "exact MILP baselines, multi-source owned entry tracking, and safe PowerShell remediation."
-)
+RU_COLUMNS: dict[str, str] = {
+    "step": "Шаг",
+    "edge": "Ребро",
+    "relation": "Связь",
+    "cost": "Цена",
+    "spent_total": "Потрачено всего",
+    "paths_broken_now": "Разорвано путей",
+    "efficiency_score": "Эффективность",
+    "remaining_paths_after_cut": "Осталось путей",
+    "node": "Узел",
+    "role": "Роль",
+    "in_degree": "Входящие",
+    "out_degree": "Исходящие",
+    "betweenness": "Посредничество",
+    "structural_risk_score": "Индекс риска",
+    "risk_score": "Оценка риска",
+    "strategy": "Стратегия",
+    "seed": "Seed",
+    "initial_paths": "Исходно путей",
+    "remaining_paths": "Осталось путей",
+    "paths_cut": "Разорвано путей",
+    "total_cost": "Суммарная цена",
+    "optimality_gap_pct": "Зазор MILP (%)",
+    "elapsed_ms": "Время (мс)",
+    "rank": "Место",
+    "paths_through_node": "Путей через узел",
+    "path_share_pct": "Доля путей (%)",
+    "remaining_paths_if_isolated": "Останется путей при изоляции",
+}
+
+
+def _localize_df(df: pd.DataFrame, lang: str) -> pd.DataFrame:
+    if lang != "ru" or df.empty:
+        return df
+    return df.rename(columns={k: v for k, v in RU_COLUMNS.items() if k in df.columns})
+
 
 # --- Sidebar Controls ---
 with st.sidebar:
-    st.header("Workbench Controls")
+    lang = st.radio(
+        "Language / Язык",
+        options=["en", "ru"],
+        format_func=lambda code: "English" if code == "en" else "Русский",
+        horizontal=True,
+        key="ui_lang_radio",
+    )
 
-    with st.expander("Graph Source", expanded=True):
-        mode = st.radio(
-            "Dataset",
-            [
-                "Synthetic AD Graph",
-                "Upload BloodHound JSON",
-                "Built-in Sample Graph",
-            ],
+    st.header(t(lang, "sidebar_header"))
+
+    with st.expander(t(lang, "graph_source"), expanded=True):
+        mode_labels = [
+            t(lang, "mode_synthetic"),
+            t(lang, "mode_bloodhound"),
+            t(lang, "mode_sample"),
+        ]
+        mode_idx = st.radio(
+            t(lang, "dataset"),
+            options=[0, 1, 2],
+            format_func=lambda i: mode_labels[i],
             key="graph_mode_radio",
         )
 
         target_node = "DOMAIN_ADMINS"
 
-        if mode == "Synthetic AD Graph":
-            num_users = st.slider("Users", 10, 80, 25, key="users_slider")
-            num_groups = st.slider("Groups", 2, 15, 5, key="groups_slider")
-            num_computers = st.slider("Computers", 3, 25, 8, key="computers_slider")
-            extra_edges = st.slider("Extra Edges", 0, 50, 15, key="edges_slider")
-            seed = st.number_input("Seed", value=42, step=1, key="seed_input")
+        if mode_idx == 0:
+            num_users = st.slider(t(lang, "users"), 10, 80, 25, key="users_slider")
+            num_groups = st.slider(t(lang, "groups"), 2, 15, 5, key="groups_slider")
+            num_computers = st.slider(
+                t(lang, "computers"), 3, 25, 8, key="computers_slider"
+            )
+            extra_edges = st.slider(
+                t(lang, "extra_edges"), 0, 50, 15, key="edges_slider"
+            )
+            seed = st.number_input(t(lang, "seed"), value=42, step=1, key="seed_input")
             num_owned = st.slider(
-                "Owned Entry Nodes", 0, 10, 2, key="num_owned_slider"
+                t(lang, "num_owned"), 0, 10, 2, key="num_owned_slider"
             )
             graph = generate_synthetic_ad_graph(
                 num_users=num_users,
@@ -193,14 +233,14 @@ with st.sidebar:
                 seed=int(seed),
                 num_owned=num_owned,
             )
-        elif mode == "Upload BloodHound JSON":
+        elif mode_idx == 1:
             uploaded_file = st.file_uploader(
-                "BloodHound JSON Export",
+                t(lang, "bh_upload"),
                 type=["json"],
                 key="bh_json_uploader",
             )
             target_input = st.text_input(
-                "Target Node", value="DOMAIN_ADMINS", key="bh_target_input"
+                t(lang, "target_node"), value="DOMAIN_ADMINS", key="bh_target_input"
             )
             if target_input.strip():
                 target_node = target_input.strip()
@@ -210,15 +250,15 @@ with st.sidebar:
                     raw_data = parse_uploaded_json_bytes(uploaded_file.getvalue())
                     graph = load_bloodhound_json(raw_data, target_label=target_node)
                 except Exception as exc:
-                    st.error(f"Failed to parse JSON: {exc}")
+                    st.error(t(lang, "bh_parse_err", exc=exc))
                     graph = build_sample_ad_graph()
             else:
-                st.info("Upload a BloodHound JSON file above. Showing sample graph.")
+                st.info(t(lang, "bh_hint"))
                 graph = build_sample_ad_graph()
         else:
             graph = build_sample_ad_graph()
 
-    with st.expander("Compromised Entry Points", expanded=True):
+    with st.expander(t(lang, "owned_section"), expanded=True):
         candidate_sources = sorted(n for n in graph.nodes() if n != target_node)
         detected_owned = [
             n
@@ -226,19 +266,21 @@ with st.sidebar:
             if n in candidate_sources
         ]
         selected_owned = st.multiselect(
-            "Compromised / Owned Entry Nodes",
+            t(lang, "owned_select"),
             options=candidate_sources,
             default=detected_owned,
             key="owned_nodes_multiselect",
-            help="Restrict path enumeration and edge cuts to paths originating from owned nodes.",
+            help=t(lang, "owned_help"),
         )
         active_sources = selected_owned if selected_owned else None
 
-    with st.expander("Optimization Parameters", expanded=True):
-        steps = st.slider("Max Cut Steps", 1, 10, 4, key="steps_slider")
-        use_budget = st.checkbox("Enforce Budget Cap", value=False, key="use_budget_cb")
+    with st.expander(t(lang, "opt_section"), expanded=True):
+        steps = st.slider(t(lang, "max_steps"), 1, 10, 4, key="steps_slider")
+        use_budget = st.checkbox(
+            t(lang, "use_budget"), value=False, key="use_budget_cb"
+        )
         max_budget = st.slider(
-            "Max Remediation Cost",
+            t(lang, "max_budget"),
             1.0,
             30.0,
             8.0,
@@ -247,80 +289,62 @@ with st.sidebar:
             disabled=not use_budget,
         )
 
-# --- Strategy Computations ---
-initial_paths = get_all_simple_paths_to_target(
-    graph, target_node, sources=active_sources
-)
-initial_count = len(initial_paths)
+# --- Header ---
+st.title("ShadowCut-AD")
+st.caption(t(lang, "subtitle"))
 
-weighted_plan = find_best_edges_to_cut(
-    graph, target=target_node, steps=steps, sources=active_sources
-)
-unweighted_plan = find_edges_greedy_unweighted(
-    graph, target=target_node, max_steps=steps, sources=active_sources
-)
-cheapest_plan = find_edges_cheapest_first(
-    graph, target=target_node, max_steps=steps, sources=active_sources
-)
-milp_plan = find_optimal_milp_cuts(
+# --- Strategy Computations ---
+analysis = analyze(
     graph,
     target=target_node,
-    max_budget=max_budget if use_budget else None,
-    max_steps=steps,
     sources=active_sources,
+    steps=steps,
+    max_budget=max_budget if use_budget else None,
 )
-
-remaining_count = (
-    weighted_plan[-1]["remaining_paths_after_cut"] if weighted_plan else initial_count
-)
-paths_removed = max(0, initial_count - remaining_count)
-total_cost = round(sum(item["cost"] for item in weighted_plan), 2)
-efficiency = round(paths_removed / total_cost, 2) if total_cost > 0 else 0.0
-
-milp_info = milp_plan if isinstance(milp_plan, dict) else {}
-milp_remaining = int(milp_info.get("paths_after", initial_count))
-milp_removed = int(milp_info.get("paths_cut", max(0, initial_count - milp_remaining)))
-milp_cost = round(float(milp_info.get("total_cost", 0.0)), 2)
-optimality_gap_pct = compute_optimality_gap_pct(milp_removed, paths_removed)
+initial_paths = analysis.initial_paths
+initial_count = analysis.initial_count
+weighted_plan = analysis.weighted_plan
+remaining_count = analysis.remaining_count
+paths_removed = analysis.paths_removed
 
 # --- KPI Metric Cards ---
 k1, k2, k3, k4, k5 = st.columns(5, gap="medium")
-k1.metric("Attack Paths", initial_count)
+k1.metric(t(lang, "kpi_paths"), initial_count)
 k2.metric(
-    "Remaining",
+    t(lang, "kpi_remaining"),
     remaining_count,
-    delta=f"-{paths_removed} severed" if paths_removed else None,
+    delta=t(lang, "kpi_severed", n=paths_removed) if paths_removed else None,
     delta_color="off",
 )
-k3.metric("Cut Edges", len(weighted_plan))
-k4.metric("Total Cost", total_cost)
-k5.metric("Cost Efficiency", f"{efficiency}/cost")
+k3.metric(t(lang, "kpi_cut_edges"), len(weighted_plan))
+k4.metric(t(lang, "kpi_total_cost"), analysis.total_cost)
+k5.metric(t(lang, "kpi_efficiency"), t(lang, "kpi_eff_unit", val=analysis.efficiency))
 
 st.write("")
 
 # --- Focused Workspace Tabs ---
 tab_topology, tab_benchmark, tab_scripts = st.tabs(
     [
-        "Topology & Cut Graph",
-        "Strategy Benchmark & ML Ranking",
-        "AD Remediation & Rollback Scripts",
+        t(lang, "tab_topology"),
+        t(lang, "tab_benchmark"),
+        t(lang, "tab_scripts"),
     ]
 )
 
 with tab_topology:
     scope_label = (
-        f"Owned Scope ({len(selected_owned)} node(s))"
+        t(lang, "scope_owned", n=len(selected_owned))
         if selected_owned
-        else "All Graph Nodes"
+        else t(lang, "scope_all")
     )
     remaining_cls = "meta-accent" if remaining_count > 0 else ""
     st.markdown(
         f"""
         <div class="meta-strip">
-            <span>Target: <strong>{target_node}</strong></span>
-            <span>Scope: <strong>{scope_label}</strong></span>
-            <span>Status: <span class="{remaining_cls}">{remaining_count} Remaining Path(s) After {len(weighted_plan)} Cut(s)</span></span>
-            <span>MILP Gap: <strong>{optimality_gap_pct:.2f}%</strong></span>
+            <span>{t(lang, "meta_target")}: <strong>{target_node}</strong></span>
+            <span>{t(lang, "meta_scope")}: <strong>{scope_label}</strong></span>
+            <span>{t(lang, "meta_status")}: <span class="{remaining_cls}">{t(lang, "meta_status_val", rem=remaining_count, cuts=len(weighted_plan))}</span></span>
+            <span>{t(lang, "meta_milp_gap")}: <strong>{analysis.optimality_gap_pct:.2f}%</strong></span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -345,38 +369,47 @@ with tab_topology:
     plt.close(fig)
     st.image(buf, width="stretch")
 
-    st.subheader("Recommended Edge Cuts (ShadowCut: hits / cost)")
+    st.subheader(t(lang, "rec_cuts_title"))
     if weighted_plan:
-        df_plan = pd.DataFrame(weighted_plan)
+        df_plan = _localize_df(pd.DataFrame(weighted_plan), lang)
         st.dataframe(df_plan, width="stretch", hide_index=True)
     else:
-        st.info(f"No attack paths found to {target_node} for the current selection.")
+        st.info(t(lang, "no_paths_target", target=target_node))
 
     if use_budget:
-        st.subheader(f"Budget-Constrained Plan (Max Cost = {max_budget})")
-        budget_plan = find_best_edges_within_budget(
-            graph,
-            target=target_node,
-            max_budget=max_budget,
-            max_steps=steps,
-            sources=active_sources,
-        )
-        if budget_plan:
-            st.dataframe(pd.DataFrame(budget_plan), width="stretch", hide_index=True)
+        st.subheader(t(lang, "budget_plan_title", budget=max_budget))
+        if analysis.budget_plan:
+            st.dataframe(
+                _localize_df(pd.DataFrame(analysis.budget_plan), lang),
+                width="stretch",
+                hide_index=True,
+            )
         else:
-            st.info("No steps fit within the configured budget.")
+            st.info(t(lang, "no_budget_steps"))
 
-    with st.expander(f"Active Attack Paths ({initial_count})"):
+    st.subheader(t(lang, "choke_title"))
+    if analysis.choke_points:
+        st.dataframe(
+            _localize_df(pd.DataFrame(analysis.choke_points), lang),
+            width="stretch",
+            hide_index=True,
+        )
+    else:
+        st.info(t(lang, "no_choke_points"))
+
+    with st.expander(t(lang, "active_paths_exp", n=initial_count)):
         if initial_paths:
             for idx, p in enumerate(initial_paths[:30], start=1):
                 st.write(f"{idx}. " + " -> ".join(p))
             if initial_count > 30:
-                st.caption(f"Showing first 30 of {initial_count} paths.")
+                st.caption(
+                    t(lang, "showing_first_paths", shown=30, total=initial_count)
+                )
         else:
-            st.info("No active paths to display.")
+            st.info(t(lang, "no_active_paths"))
 
 with tab_benchmark:
-    st.subheader("Remaining Attack Paths by Step")
+    st.subheader(t(lang, "chart_title"))
 
     def _series_for_plan(plan_list: list[dict]) -> list[int]:
         if not plan_list:
@@ -392,78 +425,81 @@ with tab_benchmark:
         after = int(milp_dict.get("paths_after", initial_count))
         return [initial_count] + [after] * steps
 
+    step_col = t(lang, "chart_step")
     compare_df = pd.DataFrame(
         {
-            "Step": list(range(steps + 1)),
-            "ShadowCut (hits/cost)": _series_for_plan(weighted_plan),
-            "Baseline Hits": _series_for_plan(unweighted_plan),
-            "Baseline Cheapest": _series_for_plan(cheapest_plan),
-            "Exact MILP (Optimum)": _series_for_milp(milp_plan),
+            step_col: list(range(steps + 1)),
+            t(lang, "series_shadowcut"): _series_for_plan(weighted_plan),
+            t(lang, "series_hits"): _series_for_plan(analysis.unweighted_plan),
+            t(lang, "series_cheapest"): _series_for_plan(analysis.cheapest_plan),
+            t(lang, "series_milp"): _series_for_milp(analysis.milp_plan),
         }
-    ).set_index("Step")
+    ).set_index(step_col)
     st.line_chart(compare_df)
 
     st.caption(
-        f"Exact MILP severed {milp_removed}/{initial_count} paths (cost={milp_cost}) | "
-        f"ShadowCut optimality gap on current graph: {optimality_gap_pct:.2f}%"
+        t(
+            lang,
+            "milp_caption",
+            removed=analysis.milp_removed,
+            total=initial_count,
+            cost=analysis.milp_cost,
+            gap=analysis.optimality_gap_pct,
+        )
     )
 
-    milp_edges = milp_info.get("cut_edges", [])
+    milp_edges = analysis.milp_plan.get("cut_edges", [])
     if milp_edges:
-        with st.expander("Exact MILP Optimal Edge Cuts", expanded=False):
+        with st.expander(t(lang, "milp_edges_exp"), expanded=False):
             st.dataframe(
-                pd.DataFrame([{"edge": f"{u} -> {v}"} for u, v in milp_edges]),
+                _localize_df(
+                    pd.DataFrame([{"edge": f"{u} -> {v}"} for u, v in milp_edges]),
+                    lang,
+                ),
                 width="stretch",
                 hide_index=True,
             )
 
-    st.subheader("Multi-Seed Strategy Benchmark")
+    st.subheader(t(lang, "bench_title"))
     bench_rows = run_benchmark(steps=steps, include_ml=True, include_exact=True)
-    st.dataframe(pd.DataFrame(bench_rows), width="stretch", hide_index=True)
+    st.dataframe(
+        _localize_df(pd.DataFrame(bench_rows), lang),
+        width="stretch",
+        hide_index=True,
+    )
 
-    st.subheader("Surrogate Edge Risk Ranking (RandomForest)")
+    st.subheader(t(lang, "ml_title"))
     ml_plan = find_edges_ml_ranked(
         graph, target=target_node, steps=steps, sources=active_sources
     )
     if ml_plan:
-        st.dataframe(pd.DataFrame(ml_plan), width="stretch", hide_index=True)
+        st.dataframe(
+            _localize_df(pd.DataFrame(ml_plan), lang),
+            width="stretch",
+            hide_index=True,
+        )
     else:
-        st.info("No candidate edges available for surrogate ranking.")
+        st.info(t(lang, "no_ml_candidates"))
 
-    with st.expander("Node Structural Risk Features"):
-        features_df = pd.DataFrame(compute_node_risk_features(graph))
+    with st.expander(t(lang, "node_features_exp")):
+        features_df = _localize_df(
+            pd.DataFrame(compute_node_risk_features(graph)), lang
+        )
         st.dataframe(features_df, width="stretch", hide_index=True)
 
 with tab_scripts:
-    st.subheader("Exportable Reports & Safe PowerShell Scripts")
-    st.caption(
-        "All mutating PowerShell cmdlets default to `-WhatIf` dry-run mode. "
-        "Review and back up AD ACLs before applying."
-    )
+    st.subheader(t(lang, "scripts_title"))
+    st.caption(t(lang, "scripts_caption"))
 
     scripts = generate_remediation_scripts(weighted_plan, target=target_node)
     df_export = pd.DataFrame(weighted_plan)
     report_payload = json.dumps(
-        {
-            "target": target_node,
-            "owned_sources": selected_owned,
-            "initial_paths": initial_count,
-            "remaining_paths": remaining_count,
-            "total_cost_shadowcut": total_cost,
-            "cost_efficiency": efficiency,
-            "exact_milp_removed": milp_removed,
-            "exact_milp_cost": milp_cost,
-            "shadowcut_optimality_gap_pct": optimality_gap_pct,
-            "plan": weighted_plan,
-            "milp_plan": milp_plan,
-        },
-        indent=2,
-        ensure_ascii=False,
+        analysis.report(), indent=2, ensure_ascii=False
     ).encode("utf-8")
 
     dl1, dl2, dl3, dl4 = st.columns(4)
     dl1.download_button(
-        label="Download remediate.ps1",
+        label=t(lang, "dl_remediate"),
         data=scripts["remediate.ps1"].encode(SCRIPT_ENCODING),
         file_name="remediate.ps1",
         mime="text/plain",
@@ -471,7 +507,7 @@ with tab_scripts:
         width="stretch",
     )
     dl2.download_button(
-        label="Download rollback.ps1",
+        label=t(lang, "dl_rollback"),
         data=scripts["rollback.ps1"].encode(SCRIPT_ENCODING),
         file_name="rollback.ps1",
         mime="text/plain",
@@ -479,7 +515,7 @@ with tab_scripts:
         width="stretch",
     )
     dl3.download_button(
-        label="Download Plan (CSV)",
+        label=t(lang, "dl_csv"),
         data=df_export.to_csv(index=False).encode("utf-8"),
         file_name="shadowcut_plan.csv",
         mime="text/csv",
@@ -487,7 +523,7 @@ with tab_scripts:
         width="stretch",
     )
     dl4.download_button(
-        label="Download Report (JSON)",
+        label=t(lang, "dl_json"),
         data=report_payload,
         file_name="shadowcut_report.json",
         mime="application/json",
@@ -495,8 +531,8 @@ with tab_scripts:
         width="stretch",
     )
 
-    with st.expander("Preview remediate.ps1", expanded=False):
+    with st.expander(t(lang, "preview_remediate"), expanded=False):
         st.code(scripts["remediate.ps1"], language="powershell")
 
-    with st.expander("Preview rollback.ps1", expanded=False):
+    with st.expander(t(lang, "preview_rollback"), expanded=False):
         st.code(scripts["rollback.ps1"], language="powershell")

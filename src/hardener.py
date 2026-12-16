@@ -275,10 +275,48 @@ def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
                 "structural_risk_score": risk_score,
             }
         )
+        
 
     features.sort(key=lambda row: row["structural_risk_score"], reverse=True)
     return features
+def find_choke_points(
+    graph: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    sources: list[str] | None = None,
+    top_n: int = 8,
+) -> list[dict]:
+    """Rank intermediate/source nodes by how many attack paths to target pass through them."""
+    paths = get_all_simple_paths_to_target(graph, target=target, sources=sources)
+    total_paths = len(paths)
+    if total_paths == 0 or top_n <= 0:
+        return []
 
+    node_path_counts: dict[str, int] = {}
+    for path in paths:
+        # Exclude target node itself; count unique appearances per path
+        for node in set(path[:-1]):
+            node_path_counts[node] = node_path_counts.get(node, 0) + 1
+
+    ranked = sorted(
+        node_path_counts.items(),
+        key=lambda kv: (-kv[1], kv[0]),
+    )[:top_n]
+
+    rows: list[dict] = []
+    for rank, (node, hit_count) in enumerate(ranked, start=1):
+        remaining_if_isolated = total_paths - hit_count
+        share_pct = round((hit_count / total_paths) * 100.0, 1)
+        rows.append(
+            {
+                "rank": rank,
+                "node": node,
+                "role": graph.nodes[node].get("role", "unknown"),
+                "paths_through_node": hit_count,
+                "path_share_pct": share_pct,
+                "remaining_paths_if_isolated": remaining_if_isolated,
+            }
+        )
+    return rows
 
 def _collect_simple_paths(
     G: nx.DiGraph,

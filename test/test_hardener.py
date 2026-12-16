@@ -9,6 +9,7 @@ from src.hardener import (
     compute_node_risk_features,
     find_best_edges_to_cut,
     find_best_edges_within_budget,
+    find_choke_points,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
     find_optimal_milp_cuts,
@@ -255,3 +256,71 @@ def test_scalability_stress_owned_and_dense_graphs():
     for row in dense_rows:
         assert 0.0 <= row["avg_optimality_gap_pct"] <= 100.0
         assert row["avg_runtime_ms"] < 5000.0
+
+
+def test_choke_points_sample_graph_ranking():
+    rows = find_choke_points(build_sample_ad_graph(), top_n=5)
+
+    # 14 simple paths in total when every node is treated as a source
+    assert [
+        (r["rank"], r["node"], r["paths_through_node"], r["remaining_paths_if_isolated"])
+        for r in rows
+    ] == [
+        (1, "dc_01", 14, 0),
+        (2, "grp_backup_ops", 12, 2),
+        (3, "grp_helpdesk", 8, 6),
+        (4, "srv_app01", 6, 8),
+        (5, "srv_file01", 5, 9),
+    ]
+    assert [r["path_share_pct"] for r in rows] == [100.0, 85.7, 57.1, 42.9, 35.7]
+
+
+def test_choke_points_respect_sources_and_break_ties_by_name():
+    rows = find_choke_points(build_sample_ad_graph(), sources=["user_1"])
+    assert [(r["node"], r["paths_through_node"]) for r in rows] == [
+        ("dc_01", 2),
+        ("grp_backup_ops", 2),
+        ("grp_helpdesk", 2),
+        ("user_1", 2),
+        ("srv_app01", 1),
+        ("srv_file01", 1),
+    ]
+
+
+def test_choke_points_remaining_paths_match_node_removal():
+    g = generate_synthetic_ad_graph(num_users=12, num_groups=4, num_computers=5, seed=7)
+    nodes_before, edges_before = set(g.nodes), set(g.edges)
+
+    rows = find_choke_points(g, top_n=g.number_of_nodes())
+    assert rows
+    assert "DOMAIN_ADMINS" not in {r["node"] for r in rows}
+    for row in rows:
+        isolated = g.copy()
+        isolated.remove_node(row["node"])
+        remaining = len(get_all_simple_paths_to_target(isolated, "DOMAIN_ADMINS"))
+        assert row["remaining_paths_if_isolated"] == remaining
+
+    assert (set(g.nodes), set(g.edges)) == (nodes_before, edges_before)
+
+
+def test_choke_points_role_and_custom_target():
+    g = nx.DiGraph()
+    g.add_node("dc", role="dc")
+    g.add_edge("u", "dc")
+    g.add_edge("dc", "T0")
+
+    rows = find_choke_points(g, target="T0")
+    assert {r["node"]: r["role"] for r in rows} == {"dc": "dc", "u": "unknown"}
+
+
+def test_choke_points_empty_results():
+    g = build_sample_ad_graph()
+    unreachable = nx.DiGraph([("DOMAIN_ADMINS", "u")])
+
+    assert find_choke_points(nx.DiGraph()) == []
+    assert find_choke_points(unreachable) == []
+    assert find_choke_points(g, target="missing") == []
+    assert find_choke_points(g, sources=[]) == []
+    assert find_choke_points(g, sources=["missing", "DOMAIN_ADMINS"]) == []
+    assert find_choke_points(g, top_n=0) == []
+    assert find_choke_points(g, top_n=-1) == []

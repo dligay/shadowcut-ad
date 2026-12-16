@@ -10,6 +10,7 @@ from src.benchmark import compute_optimality_gap_pct
 from src.hardener import (
     find_best_edges_to_cut,
     find_best_edges_within_budget,
+    find_choke_points,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
     find_optimal_milp_cuts,
@@ -27,6 +28,7 @@ class Analysis:
     cheapest_plan: list[dict]
     budget_plan: list[dict]
     milp_plan: dict
+    choke_points: list[dict]
     remaining_count: int
     paths_removed: int
     total_cost: float
@@ -96,6 +98,7 @@ def analyze(
             )
         ),
         milp_plan=milp,
+        choke_points=find_choke_points(graph, target=target, sources=scope),
         remaining_count=remaining,
         paths_removed=removed,
         total_cost=cost,
