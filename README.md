@@ -90,6 +90,12 @@ python -m pytest -v
 streamlit run app.py
 ```
 
+### Windows: one-click launcher
+
+Once `.venv` is set up (see below), double-click `ShadowCut-AD.cmd`. It starts the server in the background on `127.0.0.1` (port 8501, or the next free one) and opens the browser. Use the launcher window to restart or stop; closing it stops the server. Server output goes to `.run/streamlit.log`.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the launcher, UI, and analysis layers fit together.
+
 ### Windows (CMD / PowerShell)
 
 1. Create and activate `.venv`, then install dependencies:
