@@ -234,7 +234,8 @@ def find_best_edges_within_budget(
         if not candidates:
             break
 
-        _, best_hits, _, best_edge, cost = max(candidates)
+        best_score, best_hits, _, best_edge, cost = max(candidates)
+        relation = work_graph.edges[best_edge].get("relation", "Unknown")
         spent = round(spent + cost, 2)
         work_graph.remove_edge(*best_edge)
 
@@ -245,9 +246,11 @@ def find_best_edges_within_budget(
             {
                 "step": step,
                 "edge": f"{best_edge[0]} -> {best_edge[1]}",
+                "relation": relation,
                 "cost": cost,
                 "spent_total": spent,
                 "paths_broken_now": best_hits,
+                "efficiency_score": round(best_score, 2),
                 "remaining_paths_after_cut": remaining_paths,
             }
         )
@@ -275,19 +278,57 @@ def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
                 "structural_risk_score": risk_score,
             }
         )
+        
 
     features.sort(key=lambda row: row["structural_risk_score"], reverse=True)
     return features
+def find_choke_points(
+    graph: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    sources: list[str] | None = None,
+    top_n: int = 8,
+) -> list[dict]:
+    """Rank intermediate/source nodes by how many attack paths to target pass through them."""
+    paths = get_all_simple_paths_to_target(graph, target=target, sources=sources)
+    total_paths = len(paths)
+    if total_paths == 0 or top_n <= 0:
+        return []
 
+    node_path_counts: dict[str, int] = {}
+    for path in paths:
+        # Exclude target node itself; count unique appearances per path
+        for node in set(path[:-1]):
+            node_path_counts[node] = node_path_counts.get(node, 0) + 1
+
+    ranked = sorted(
+        node_path_counts.items(),
+        key=lambda kv: (-kv[1], kv[0]),
+    )[:top_n]
+
+    rows: list[dict] = []
+    for rank, (node, hit_count) in enumerate(ranked, start=1):
+        remaining_if_isolated = total_paths - hit_count
+        share_pct = round((hit_count / total_paths) * 100.0, 1)
+        rows.append(
+            {
+                "rank": rank,
+                "node": node,
+                "role": graph.nodes[node].get("role", "unknown"),
+                "paths_through_node": hit_count,
+                "path_share_pct": share_pct,
+                "remaining_paths_if_isolated": remaining_if_isolated,
+            }
+        )
+    return rows
 
 def _collect_simple_paths(
     G: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
-    max_steps: int = 6,
+    max_steps: int | None = 6,
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
 ) -> list[list[tuple[str, str]]]:
-    """Enumerate directed simple edge-paths from sources to target up to max_steps."""
+    """Enumerate directed simple edge-paths of up to max_steps edges (None: any length)."""
     if target not in G:
         return []
 
@@ -317,13 +358,16 @@ def _collect_simple_paths(
 def find_optimal_milp_cuts(
     G: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
-    max_budget: float = 5.0,
-    max_steps: int = 6,
+    max_budget: float | None = 5.0,
+    max_steps: int | None = 6,
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
+    max_cuts: int | None = None,
 ) -> dict:
     """
     Exact Mixed-Integer Linear Programming (MILP) solver for budgeted attack-path interdiction.
+
+    max_steps limits the length of the considered paths; max_cuts limits the number of cut edges.
     """
     paths = _collect_simple_paths(
         G,
@@ -334,7 +378,7 @@ def find_optimal_milp_cuts(
     )
     total_paths = len(paths)
 
-    if total_paths == 0 or max_budget <= 0:
+    if total_paths == 0 or (max_budget is not None and max_budget <= 0):
         return {
             "strategy": "Exact MILP (Optimum)",
             "cut_edges": [],
@@ -409,9 +453,15 @@ def find_optimal_milp_cuts(
     if path_rows:
         constraints.append(LinearConstraint(np.vstack(path_rows), lb=path_lbs, ub=path_ubs))
 
-    budget_row = np.zeros(num_vars, dtype=float)
-    budget_row[:num_edges] = edge_costs
-    constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget)))
+    if max_budget is not None:
+        budget_row = np.zeros(num_vars, dtype=float)
+        budget_row[:num_edges] = edge_costs
+        constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget)))
+
+    if max_cuts is not None:
+        cuts_row = np.zeros(num_vars, dtype=float)
+        cuts_row[:num_edges] = 1.0
+        constraints.append(LinearConstraint(cuts_row, lb=-np.inf, ub=float(max_cuts)))
 
     res = milp(c=c_obj, integrality=integrality, bounds=bounds, constraints=constraints)
 

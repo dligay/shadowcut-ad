@@ -1,134 +1,129 @@
-import matplotlib.pyplot as plt
+"""Layered attack-path drawing: entry points on the left, the target on the right."""
+
+from collections import Counter
+
 import networkx as nx
+from matplotlib.figure import Figure
+
+SURFACE, NODE, LINE, MUTED = "#0D0D0D", "#1A1A1A", "#525252", "#A3A3A3"
+TEXT, RED, RED_DARK = "#F5F5F5", "#EF4444", "#DC2626"
+MAX_LABEL = 18
 
 
-def render_ad_graph_figure(
-    g: nx.DiGraph,
-    target_node: str = "DOMAIN_ADMINS",
-    cut_edges_labels: list[str] | None = None,
-    max_nodes: int = 45,
-    owned_nodes: list[str] | set[str] | None = None,
-):
+def _short(name: str) -> str:
+    """Drop the domain suffix and cap the length so neighbouring labels cannot collide."""
+    base = name.split("@", 1)[0] or name
+    return base if len(base) <= MAX_LABEL else base[: MAX_LABEL - 1] + "…"
+
+
+def layered_positions(
+    paths: list[list[str]],
+    target: str,
+    keep: set[str],
+    max_per_layer: int = 8,
+) -> tuple[dict[str, tuple[float, float]], dict[float, int]]:
     """
-    Строит фигуру matplotlib для графа AD.
-    Рёбра из плана защиты подсвечиваются красным, остальные — серым.
-    Скомпрометированные (owned) узлы выделяются зелёным цветом и жёлтой рамкой.
+    Place nodes in columns by distance to the target.
+
+    Each column shows its busiest nodes, plus every node in `keep`. Returns the positions and
+    the number of hidden nodes per column.
     """
-    owned_set = (
-        set(owned_nodes)
-        if owned_nodes is not None
-        else {n for n, attrs in g.nodes(data=True) if attrs.get("owned")}
-    )
-    owned_set.discard(target_node)
+    g = nx.DiGraph()
+    hits: Counter[str] = Counter()
+    for path in paths:
+        nx.add_path(g, path)
+        hits.update(path)
+    if target not in g:
+        return {}, {}
 
-    cut_set = set()
-    for label in cut_edges_labels or []:
-        if " -> " in label:
-            parts = label.split(" -> ", 1)
-            cut_set.add((parts[0].strip(), parts[1].strip()))
+    distance = nx.single_source_shortest_path_length(g.reverse(copy=False), target)
+    layers: dict[int, list[str]] = {}
+    for node, dist in distance.items():
+        layers.setdefault(dist, []).append(node)
 
-    # Если граф большой, берём подграф вокруг цели, owned и ключевых узлов, чтобы рисунок оставался читаемым
-    if g.number_of_nodes() > max_nodes:
-        nodes_to_keep = {target_node} | owned_set
-        for u, v in list(cut_set):
-            nodes_to_keep.add(u)
-            nodes_to_keep.add(v)
-        for n in list(g.nodes()):
-            if len(nodes_to_keep) >= max_nodes:
-                break
-            nodes_to_keep.add(n)
-        sub_g = g.subgraph(nodes_to_keep).copy()
-    else:
-        sub_g = g
+    positions: dict[str, tuple[float, float]] = {}
+    hidden: dict[float, int] = {}
+    for dist in sorted(layers):
+        ranked = sorted(layers[dist], key=lambda n: (n not in keep, -hits[n], n))
+        shown = ranked[: max(max_per_layer, sum(n in keep for n in ranked))]
 
-    fig, ax = plt.subplots(figsize=(10, 5.5))
-    fig.patch.set_facecolor("#0D0D0D")
-    ax.set_facecolor("#0D0D0D")
+        # Order by the average height of already placed successors to reduce crossings
+        def height(node: str) -> tuple[float, str]:
+            ys = [positions[s][1] for s in g.successors(node) if s in positions]
+            return (-sum(ys) / len(ys) if ys else 0.0, node)
 
-    if sub_g.number_of_nodes() == 0:
-        ax.text(0.5, 0.5, "Empty Graph", color="white", ha="center", va="center")
-        ax.axis("off")
-        return fig
+        shown.sort(key=height)
+        for idx, node in enumerate(shown):
+            positions[node] = (-float(dist), (len(shown) - 1) / 2 - idx)
+        if len(ranked) > len(shown):
+            hidden[-float(dist)] = len(ranked) - len(shown)
+    return positions, hidden
 
-    pos = nx.spring_layout(sub_g, seed=42, k=0.7)
 
-    node_colors = []
-    node_edgecolors = []
-    node_linewidths = []
-    for node in sub_g.nodes():
-        if node == target_node:
-            node_colors.append("#DC2626")
-            node_edgecolors.append("#EF4444")
-            node_linewidths.append(2.0)
-        elif node in owned_set:
-            node_colors.append("#171717")
-            node_edgecolors.append("#EF4444")
-            node_linewidths.append(2.2)
-        elif sub_g.nodes[node].get("role") == "dc":
-            node_colors.append("#262626")
-            node_edgecolors.append("#8E8E8E")
-            node_linewidths.append(1.2)
-        else:
-            node_colors.append("#1A1A1A")
-            node_edgecolors.append("#525252")
-            node_linewidths.append(0.9)
+def render_attack_paths(
+    paths: list[list[str]],
+    target: str,
+    cut_edges: set[str] | None = None,
+    owned_nodes: list[str] | None = None,
+) -> Figure:
+    """Draw only nodes that lie on attack paths. `cut_edges` holds 'src -> dst' labels."""
+    cut_edges = cut_edges or set()
+    edges = {edge for path in paths for edge in zip(path, path[1:])}
+    cut = {edge for edge in edges if f"{edge[0]} -> {edge[1]}" in cut_edges}
+    owned = set(owned_nodes or [])
+    keep = {node for edge in cut for node in edge} | {target}
+    if len(owned) <= 8:
+        keep |= owned
+    positions, hidden = layered_positions(paths, target, keep)
 
-    normal_edges = [e for e in sub_g.edges() if e not in cut_set]
-    highlighted_edges = [e for e in sub_g.edges() if e in cut_set]
-
-    nx.draw_networkx_nodes(
-        sub_g,
-        pos,
-        ax=ax,
-        node_color=node_colors,
-        edgecolors=node_edgecolors,
-        linewidths=node_linewidths,
-        node_size=420,
-        alpha=0.95,
-    )
-
-    if normal_edges:
-        nx.draw_networkx_edges(
-            sub_g,
-            pos,
-            ax=ax,
-            edgelist=normal_edges,
-            edge_color="#404040",
-            arrows=True,
-            arrowsize=14,
-            alpha=0.65,
-            width=1.2,
-        )
-
-    if highlighted_edges:
-        nx.draw_networkx_edges(
-            sub_g,
-            pos,
-            ax=ax,
-            edgelist=highlighted_edges,
-            edge_color="#EF4444",
-            style="dashed",
-            arrows=True,
-            arrowsize=18,
-            alpha=0.95,
-            width=2.6,
-        )
-
-    nx.draw_networkx_labels(
-        sub_g,
-        pos,
-        ax=ax,
-        font_size=7.5,
-        font_color="#F8FAFC",
-    )
-
-    ax.set_title(
-        "AD Attack Graph — Recommended Edge Cuts (Red Dashed) & Owned Entry Nodes (Red Border)",
-        color="#F5F5F5",
-        fontsize=10.5,
-        pad=14,
-    )
-    ax.margins(0.14)
+    rows = max((2 * abs(y) + 1 for _, y in positions.values()), default=1)
+    fig = Figure(figsize=(12, max(2.6, 0.62 * rows + 0.5)), facecolor=SURFACE)
+    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0), facecolor=SURFACE)
     ax.axis("off")
-    fig.subplots_adjust(left=0.04, right=0.96, top=0.90, bottom=0.06)
+
+    for is_cut in (False, True):
+        for src, dst in sorted(edges):
+            if ((src, dst) in cut) is not is_cut or src not in positions or dst not in positions:
+                continue
+            same_column = positions[src][0] == positions[dst][0]
+            ax.annotate(
+                "",
+                xy=positions[dst],
+                xytext=positions[src],
+                arrowprops={
+                    "arrowstyle": "-|>",
+                    "color": RED if is_cut else LINE,
+                    "linewidth": 2.2 if is_cut else 0.9,
+                    "linestyle": (0, (4, 2)) if is_cut else "-",
+                    "shrinkA": 9,
+                    "shrinkB": 9,
+                    "connectionstyle": f"arc3,rad={0.35 if same_column else 0.06}",
+                },
+                zorder=2 if is_cut else 1,
+            )
+
+    for node, (x, y) in positions.items():
+        is_target, is_owned = node == target, node in owned
+        ax.plot(
+            x, y, "o",
+            markersize=15 if is_target else 11,
+            markerfacecolor=RED_DARK if is_target else NODE,
+            markeredgecolor=RED if is_target or is_owned else MUTED,
+            markeredgewidth=2.2 if is_owned else 1.0,
+            zorder=3,
+        )  # fmt: skip
+        # parse_math=False: computer accounts such as PC$ are not formulas
+        ax.annotate(
+            _short(node), (x, y), xytext=(0, -11), textcoords="offset points",
+            ha="center", va="top", fontsize=9, color=TEXT, parse_math=False, zorder=4,
+            bbox={"facecolor": SURFACE, "edgecolor": "none", "pad": 0.6, "alpha": 0.85},
+        )  # fmt: skip
+
+    bottom = -rows / 2
+    for x, count in hidden.items():
+        ax.text(x, bottom - 0.25, f"+{count}", ha="center", color=MUTED, fontsize=9)
+
+    xs = [x for x, _ in positions.values()] or [0.0]
+    ax.set_xlim(min(xs) - 0.45, max(xs) + 0.45)
+    ax.set_ylim(bottom - 0.45, rows / 2 + 0.1)
     return fig

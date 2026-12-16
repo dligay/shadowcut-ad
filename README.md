@@ -27,6 +27,7 @@ In the AD attack-graph hardening literature (shortest-path / minimum-cut blockin
 ```text
 shadowcut-ad/
 ├── app.py                  # Interactive Streamlit application
+├── .streamlit/config.toml  # Dark theme and loopback-only server
 ├── requirements.txt        # Python dependencies
 ├── README.md               # Project documentation
 ├── src/
@@ -36,7 +37,10 @@ shadowcut-ad/
 │   ├── benchmark.py        # Multi-seed strategy evaluation & optimality gap
 │   ├── ml_ranker.py        # Tabular feature extraction and RandomForest surrogate ranker
 │   ├── remediation_gen.py  # Safe (-WhatIf) PowerShell remediation & rollback generator
-│   └── visualizer.py       # Graph visualization with highlighted cut edges & owned nodes
+│   ├── service.py          # analyze(): one entry point for every strategy
+│   ├── i18n.py             # English and Russian interface strings
+│   ├── ui/                 # Sidebar, tabs, and styles
+│   └── visualizer.py       # Layered attack-path drawing with highlighted cuts & owned nodes
 ├── ai_supply_chain/        # AI model supply-chain security module
 │   ├── scanner.py          # Static model & manifest inspector (pickle, safetensors, onnx, deps)
 │   ├── graph_risk.py       # Model dependency & fine-tuning lineage risk propagation
@@ -89,6 +93,12 @@ pip install -r requirements.txt
 python -m pytest -v
 streamlit run app.py
 ```
+
+### Windows: one-click launcher
+
+Once `.venv` is set up (see below), double-click `ShadowCut-AD.cmd`. It starts the server in the background on `127.0.0.1` (port 8501, or the next free one) and opens the browser. Use the launcher window to restart or stop; closing it stops the server. Server output goes to `.run/streamlit.log`.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the launcher, UI, and analysis layers fit together.
 
 ### Windows (CMD / PowerShell)
 
