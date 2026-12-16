@@ -1,5 +1,28 @@
-venv/ 
-__pycache__/ 
+# Environments and caches
+venv/
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Local files
 *.log
 .run/
+*.bak
 CLAUDE.md
+.claude/settings.local.json
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+.streamlit/secrets.toml
+
+# Databases, BloodHound collections, and exported plans
+*.db
+*.sqlite*
+*.zip
+*.json
+*.csv
+*.ps1
