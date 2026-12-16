@@ -234,7 +234,8 @@ def find_best_edges_within_budget(
         if not candidates:
             break
 
-        _, best_hits, _, best_edge, cost = max(candidates)
+        best_score, best_hits, _, best_edge, cost = max(candidates)
+        relation = work_graph.edges[best_edge].get("relation", "Unknown")
         spent = round(spent + cost, 2)
         work_graph.remove_edge(*best_edge)
 
@@ -245,9 +246,11 @@ def find_best_edges_within_budget(
             {
                 "step": step,
                 "edge": f"{best_edge[0]} -> {best_edge[1]}",
+                "relation": relation,
                 "cost": cost,
                 "spent_total": spent,
                 "paths_broken_now": best_hits,
+                "efficiency_score": round(best_score, 2),
                 "remaining_paths_after_cut": remaining_paths,
             }
         )
@@ -321,11 +324,11 @@ def find_choke_points(
 def _collect_simple_paths(
     G: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
-    max_steps: int = 6,
+    max_steps: int | None = 6,
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
 ) -> list[list[tuple[str, str]]]:
-    """Enumerate directed simple edge-paths from sources to target up to max_steps."""
+    """Enumerate directed simple edge-paths of up to max_steps edges (None: any length)."""
     if target not in G:
         return []
 
@@ -356,12 +359,15 @@ def find_optimal_milp_cuts(
     G: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
     max_budget: float | None = 5.0,
-    max_steps: int = 6,
+    max_steps: int | None = 6,
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
+    max_cuts: int | None = None,
 ) -> dict:
     """
     Exact Mixed-Integer Linear Programming (MILP) solver for budgeted attack-path interdiction.
+
+    max_steps limits the length of the considered paths; max_cuts limits the number of cut edges.
     """
     paths = _collect_simple_paths(
         G,
@@ -451,6 +457,11 @@ def find_optimal_milp_cuts(
         budget_row = np.zeros(num_vars, dtype=float)
         budget_row[:num_edges] = edge_costs
         constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget)))
+
+    if max_cuts is not None:
+        cuts_row = np.zeros(num_vars, dtype=float)
+        cuts_row[:num_edges] = 1.0
+        constraints.append(LinearConstraint(cuts_row, lb=-np.inf, ub=float(max_cuts)))
 
     res = milp(c=c_obj, integrality=integrality, bounds=bounds, constraints=constraints)
 

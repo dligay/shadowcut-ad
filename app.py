@@ -298,12 +298,12 @@ analysis = analyze(
     graph,
     target=target_node,
     sources=active_sources,
-    steps=steps,
+    max_cuts=steps,
     max_budget=max_budget if use_budget else None,
 )
 initial_paths = analysis.initial_paths
 initial_count = analysis.initial_count
-weighted_plan = analysis.weighted_plan
+weighted_plan = analysis.plan
 remaining_count = analysis.remaining_count
 paths_removed = analysis.paths_removed
 
@@ -337,6 +337,8 @@ with tab_topology:
         if selected_owned
         else t(lang, "scope_all")
     )
+    gap = analysis.optimality_gap_pct
+    gap_label = "n/a" if gap is None else f"{gap:.2f}%"
     remaining_cls = "meta-accent" if remaining_count > 0 else ""
     st.markdown(
         f"""
@@ -344,7 +346,7 @@ with tab_topology:
             <span>{t(lang, "meta_target")}: <strong>{target_node}</strong></span>
             <span>{t(lang, "meta_scope")}: <strong>{scope_label}</strong></span>
             <span>{t(lang, "meta_status")}: <span class="{remaining_cls}">{t(lang, "meta_status_val", rem=remaining_count, cuts=len(weighted_plan))}</span></span>
-            <span>{t(lang, "meta_milp_gap")}: <strong>{analysis.optimality_gap_pct:.2f}%</strong></span>
+            <span>{t(lang, "meta_milp_gap")}: <strong>{gap_label}</strong></span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -370,22 +372,17 @@ with tab_topology:
     st.image(buf, width="stretch")
 
     st.subheader(t(lang, "rec_cuts_title"))
+    if use_budget:
+        st.caption(t(lang, "budget_plan_title", budget=max_budget))
     if weighted_plan:
         df_plan = _localize_df(pd.DataFrame(weighted_plan), lang)
         st.dataframe(df_plan, width="stretch", hide_index=True)
     else:
-        st.info(t(lang, "no_paths_target", target=target_node))
-
-    if use_budget:
-        st.subheader(t(lang, "budget_plan_title", budget=max_budget))
-        if analysis.budget_plan:
-            st.dataframe(
-                _localize_df(pd.DataFrame(analysis.budget_plan), lang),
-                width="stretch",
-                hide_index=True,
-            )
-        else:
-            st.info(t(lang, "no_budget_steps"))
+        st.info(
+            t(lang, "no_budget_steps")
+            if initial_count
+            else t(lang, "no_paths_target", target=target_node)
+        )
 
     st.subheader(t(lang, "choke_title"))
     if analysis.choke_points:
@@ -430,25 +427,27 @@ with tab_benchmark:
         {
             step_col: list(range(steps + 1)),
             t(lang, "series_shadowcut"): _series_for_plan(weighted_plan),
-            t(lang, "series_hits"): _series_for_plan(analysis.unweighted_plan),
+            t(lang, "series_hits"): _series_for_plan(analysis.hits_plan),
             t(lang, "series_cheapest"): _series_for_plan(analysis.cheapest_plan),
             t(lang, "series_milp"): _series_for_milp(analysis.milp_plan),
         }
     ).set_index(step_col)
     st.line_chart(compare_df)
 
-    st.caption(
-        t(
-            lang,
-            "milp_caption",
-            removed=analysis.milp_removed,
-            total=initial_count,
-            cost=analysis.milp_cost,
-            gap=analysis.optimality_gap_pct,
+    milp = analysis.milp_plan
+    if milp is not None:
+        st.caption(
+            t(
+                lang,
+                "milp_caption",
+                removed=milp["paths_cut"],
+                total=initial_count,
+                cost=round(milp["total_cost"], 2),
+                gap=analysis.optimality_gap_pct,
+            )
         )
-    )
 
-    milp_edges = analysis.milp_plan.get("cut_edges", [])
+    milp_edges = milp["cut_edges"] if milp else []
     if milp_edges:
         with st.expander(t(lang, "milp_edges_exp"), expanded=False):
             st.dataframe(

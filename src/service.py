@@ -16,94 +16,174 @@ from src.hardener import (
     find_optimal_milp_cuts,
     get_all_simple_paths_to_target,
 )
+from src.ml_ranker import find_edges_ml_ranked
+
+# Above this the exact solver would see only a sample, so no optimality gap is reported
+MAX_EXACT_PATHS = 1500
 
 
 @dataclass(frozen=True)
 class Analysis:
     target: str
     sources: list[str]
+    max_cuts: int
+    max_budget: float | None
     initial_paths: list[list[str]]
-    weighted_plan: list[dict]
-    unweighted_plan: list[dict]
+    plan: list[dict]
+    hits_plan: list[dict]
     cheapest_plan: list[dict]
-    budget_plan: list[dict]
-    milp_plan: dict
+    ml_plan: list[dict]
+    milp_plan: dict | None
     choke_points: list[dict]
-    remaining_count: int
-    paths_removed: int
-    total_cost: float
-    efficiency: float
-    milp_removed: int
-    milp_cost: float
-    optimality_gap_pct: float
 
     @property
     def initial_count(self) -> int:
         return len(self.initial_paths)
 
+    @property
+    def remaining_count(self) -> int:
+        return self.plan[-1]["remaining_paths_after_cut"] if self.plan else self.initial_count
+
+    @property
+    def paths_removed(self) -> int:
+        return self.initial_count - self.remaining_count
+
+    @property
+    def total_cost(self) -> float:
+        return _plan_cost(self.plan)
+
+    @property
+    def efficiency(self) -> float:
+        return round(self.paths_removed / self.total_cost, 2) if self.total_cost > 0 else 0.0
+
+    @property
+    def optimality_gap_pct(self) -> float | None:
+        """Share of the optimum ShadowCut missed, or None if the exact solver did not run."""
+        if self.milp_plan is None:
+            return None
+        return compute_optimality_gap_pct(self.milp_plan["paths_cut"], self.paths_removed)
+
+    def strategies(self) -> list[dict]:
+        """All strategies on the same paths and under the same limits, for side-by-side display."""
+        plans = {
+            "shadowcut": self.plan,
+            "hits": self.hits_plan,
+            "cheapest": self.cheapest_plan,
+            "ml": self.ml_plan,
+        }
+        rows = []
+        for name, plan in plans.items():
+            left = plan[-1]["remaining_paths_after_cut"] if plan else self.initial_count
+            rows.append(_strategy_row(name, self.initial_count, left, len(plan), _plan_cost(plan)))
+        if self.milp_plan is not None:
+            milp = self.milp_plan
+            rows.append(
+                _strategy_row(
+                    "milp",
+                    self.initial_count,
+                    milp["paths_after"],
+                    len(milp["cut_edges"]),
+                    round(milp["total_cost"], 2),
+                )
+            )
+        return rows
+
     def report(self) -> dict:
         """JSON-serializable summary, the same payload the UI offers for download."""
+        milp = self.milp_plan
         return {
             "target": self.target,
             "owned_sources": self.sources,
+            "max_cuts": self.max_cuts,
+            "max_budget": self.max_budget,
             "initial_paths": self.initial_count,
             "remaining_paths": self.remaining_count,
             "total_cost_shadowcut": self.total_cost,
             "cost_efficiency": self.efficiency,
-            "exact_milp_removed": self.milp_removed,
-            "exact_milp_cost": self.milp_cost,
+            "exact_milp_removed": milp["paths_cut"] if milp else None,
+            "exact_milp_cost": round(milp["total_cost"], 2) if milp else None,
             "shadowcut_optimality_gap_pct": self.optimality_gap_pct,
-            "plan": self.weighted_plan,
-            "milp_plan": self.milp_plan,
+            "plan": self.plan,
+            "milp_plan": milp,
         }
+
+
+def _plan_cost(plan: list[dict]) -> float:
+    return round(float(sum(item["cost"] for item in plan)), 2)
+
+
+def _strategy_row(name: str, total: int, left: int, cuts: int, cost: float) -> dict:
+    return {
+        "strategy": name,
+        "paths_removed": total - left,
+        "remaining_paths": left,
+        "cuts": cuts,
+        "total_cost": cost,
+    }
+
+
+def _within_budget(plan: list[dict], max_budget: float | None) -> list[dict]:
+    """Baselines ignore budgets, so stop each one at the first cut it cannot afford."""
+    if max_budget is None:
+        return plan
+    kept, spent = [], 0.0
+    for item in plan:
+        spent += item["cost"]
+        if round(spent, 6) > max_budget:
+            break
+        kept.append(item)
+    return kept
 
 
 def analyze(
     graph: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
     sources: list[str] | None = None,
-    steps: int = 4,
+    max_cuts: int = 4,
     max_budget: float | None = None,
 ) -> Analysis:
-    """Run every strategy on one graph. Empty or missing sources means all nodes."""
+    """
+    Run every strategy on one graph under the same limits.
+
+    `plan` is the ShadowCut plan to act on and always respects max_cuts and max_budget.
+    Empty or missing sources means all nodes.
+    """
     scope = sources or None
     paths = get_all_simple_paths_to_target(graph, target, sources=scope)
-    count = len(paths)
-    weighted = find_best_edges_to_cut(graph, target=target, steps=steps, sources=scope)
-    milp = find_optimal_milp_cuts(
-        graph, target=target, max_budget=max_budget, max_steps=steps, sources=scope
-    )
 
-    remaining = weighted[-1]["remaining_paths_after_cut"] if weighted else count
-    removed = max(0, count - remaining)
-    cost = round(sum(item["cost"] for item in weighted), 2)
-    milp_removed = int(milp.get("paths_cut", 0))
+    if max_budget is None:
+        plan = find_best_edges_to_cut(graph, target=target, steps=max_cuts, sources=scope)
+    else:
+        plan = find_best_edges_within_budget(
+            graph, target=target, max_budget=max_budget, max_steps=max_cuts, sources=scope
+        )
+
+    milp = None
+    if len(paths) <= MAX_EXACT_PATHS:
+        milp = find_optimal_milp_cuts(
+            graph,
+            target=target,
+            max_budget=max_budget,
+            max_steps=None,
+            sources=scope,
+            max_paths=MAX_EXACT_PATHS,
+            max_cuts=max_cuts,
+        )
+
+    hits = find_edges_greedy_unweighted(graph, target=target, max_steps=max_cuts, sources=scope)
+    cheapest = find_edges_cheapest_first(graph, target=target, max_steps=max_cuts, sources=scope)
+    ml = find_edges_ml_ranked(graph, target=target, steps=max_cuts, sources=scope) if paths else []
 
     return Analysis(
         target=target,
         sources=list(sources or []),
+        max_cuts=max_cuts,
+        max_budget=max_budget,
         initial_paths=paths,
-        weighted_plan=weighted,
-        unweighted_plan=find_edges_greedy_unweighted(
-            graph, target=target, max_steps=steps, sources=scope
-        ),
-        cheapest_plan=find_edges_cheapest_first(
-            graph, target=target, max_steps=steps, sources=scope
-        ),
-        budget_plan=(
-            []
-            if max_budget is None
-            else find_best_edges_within_budget(
-                graph, target=target, max_budget=max_budget, max_steps=steps, sources=scope
-            )
-        ),
+        plan=plan,
+        hits_plan=_within_budget(hits, max_budget),
+        cheapest_plan=_within_budget(cheapest, max_budget),
+        ml_plan=_within_budget(ml, max_budget),
         milp_plan=milp,
         choke_points=find_choke_points(graph, target=target, sources=scope),
-        remaining_count=remaining,
-        paths_removed=removed,
-        total_cost=cost,
-        efficiency=round(removed / cost, 2) if cost > 0 else 0.0,
-        milp_removed=milp_removed,
-        milp_cost=round(float(milp.get("total_cost", 0.0)), 2),
-        optimality_gap_pct=compute_optimality_gap_pct(milp_removed, removed),
     )
