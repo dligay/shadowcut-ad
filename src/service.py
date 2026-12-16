@@ -34,6 +34,7 @@ class Analysis:
     cheapest_plan: list[dict]
     ml_plan: list[dict]
     milp_plan: dict | None
+    milp_steps: list[dict]
     choke_points: list[dict]
 
     @property
@@ -88,22 +89,35 @@ class Analysis:
             )
         return rows
 
-    def report(self) -> dict:
+    def steps(self, strategy: str = "shadowcut") -> list[dict]:
+        """The plan to export: "shadowcut", or "milp" if the exact solver ran."""
+        if strategy == "shadowcut":
+            return self.plan
+        if strategy == "milp" and self.milp_plan is not None:
+            return self.milp_steps
+        raise ValueError(f"No plan to export for strategy: {strategy}")
+
+    def report(self, strategy: str = "shadowcut") -> dict:
         """JSON-serializable summary, the same payload the UI offers for download."""
         milp = self.milp_plan
+        plan = self.steps(strategy)
+        left = plan[-1]["remaining_paths_after_cut"] if plan else self.initial_count
+        cost = _plan_cost(plan)
         return {
+            "strategy": strategy,
             "target": self.target,
             "owned_sources": self.sources,
             "max_cuts": self.max_cuts,
             "max_budget": self.max_budget,
             "initial_paths": self.initial_count,
-            "remaining_paths": self.remaining_count,
+            "remaining_paths": left,
+            "total_cost": cost,
             "total_cost_shadowcut": self.total_cost,
-            "cost_efficiency": self.efficiency,
+            "cost_efficiency": round((self.initial_count - left) / cost, 2) if cost > 0 else 0.0,
             "exact_milp_removed": milp["paths_cut"] if milp else None,
             "exact_milp_cost": round(milp["total_cost"], 2) if milp else None,
             "shadowcut_optimality_gap_pct": self.optimality_gap_pct,
-            "plan": self.plan,
+            "plan": plan,
             "milp_plan": milp,
         }
 
@@ -120,6 +134,35 @@ def _strategy_row(name: str, total: int, left: int, cuts: int, cost: float) -> d
         "cuts": cuts,
         "total_cost": cost,
     }
+
+
+def _steps_from_cuts(
+    graph: nx.DiGraph, paths: list[list[str]], cut_edges: list[tuple[str, str]]
+) -> list[dict]:
+    """Order an unordered set of cuts like ShadowCut does, in the same step format."""
+    open_paths = [set(zip(path, path[1:])) for path in paths]
+    left = list(cut_edges)
+    steps: list[dict] = []
+    while left:
+        hits = {edge: sum(edge in path for path in open_paths) for edge in left}
+        costs = {edge: graph.edges[edge].get("cost", 1.0) for edge in left}
+        # A free cut always pays off, so it goes first
+        scores = {e: hits[e] / costs[e] if costs[e] > 0 else float("inf") for e in left}
+        best = max(left, key=scores.__getitem__)
+        left.remove(best)
+        open_paths = [path for path in open_paths if best not in path]
+        steps.append(
+            {
+                "step": len(steps) + 1,
+                "edge": f"{best[0]} -> {best[1]}",
+                "relation": graph.edges[best].get("relation", "Unknown"),
+                "cost": costs[best],
+                "paths_broken_now": hits[best],
+                "efficiency_score": round(hits[best] / costs[best], 2) if costs[best] > 0 else 0.0,
+                "remaining_paths_after_cut": len(open_paths),
+            }
+        )
+    return steps
 
 
 def _within_budget(plan: list[dict], max_budget: float | None) -> list[dict]:
@@ -185,5 +228,6 @@ def analyze(
         cheapest_plan=_within_budget(cheapest, max_budget),
         ml_plan=_within_budget(ml, max_budget),
         milp_plan=milp,
+        milp_steps=_steps_from_cuts(graph, paths, milp["cut_edges"]) if milp else [],
         choke_points=find_choke_points(graph, target=target, sources=scope),
     )

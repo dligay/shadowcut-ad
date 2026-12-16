@@ -1,14 +1,19 @@
 """Runs the real app headlessly in both languages."""
 
+import io
 import json
 import re
 from pathlib import Path
 
+import pandas as pd
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
+from src import service
 from src.hardener import build_sample_ad_graph
 from src.i18n import TRANSLATIONS, t
+from src.remediation_gen import SCRIPT_ENCODING
 from src.service import analyze
 from src.visualizer import layered_positions, render_attack_paths
 
@@ -145,3 +150,109 @@ def test_graph_renders_dollar_names_and_empty_input(tmp_path):
     render_attack_paths([], "T").savefig(tmp_path / "b.png")
     sample = analyze(build_sample_ad_graph())
     render_attack_paths(sample.initial_paths, sample.target).savefig(tmp_path / "c.png")
+
+
+@pytest.fixture
+def downloads(monkeypatch):
+    """Records every download the app offers, by file name."""
+    files = {}
+
+    def record(label, data, file_name, **kwargs):
+        files[file_name] = data
+        return False
+
+    monkeypatch.setattr(st, "download_button", record)
+    return files
+
+
+def _export(at, downloads):
+    downloads.clear()
+    at.run()
+    assert not at.exception
+    return dict(downloads)
+
+
+def _edges_csv(data):
+    return pd.read_csv(io.BytesIO(data))["edge"].tolist()
+
+
+def _edges_json(data):
+    return [step["edge"] for step in json.loads(data)["plan"]]
+
+
+def _expected_steps(strategy):
+    # Same inputs the UI uses after clearing the owned nodes and setting max cuts to 1
+    return analyze(build_sample_ad_graph(), max_cuts=1).steps(strategy)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_export_follows_the_chosen_plan(lang, downloads):
+    at = _run(lang)
+    at.multiselect[0].set_value([]).run()
+    at.slider(key="max_cuts_slider").set_value(1).run()
+
+    shadow = _export(at, downloads)
+    shadow_edges = [s["edge"] for s in _expected_steps("shadowcut")]
+    assert _edges_csv(shadow["shadowcut_plan.csv"]) == shadow_edges
+    assert _edges_json(shadow["shadowcut_report.json"]) == shadow_edges
+
+    at.segmented_control(key=f"plan_{lang}").set_value("milp")
+    exact = _export(at, downloads)
+    milp_steps = _expected_steps("milp")
+    milp_edges = [s["edge"] for s in milp_steps]
+    assert milp_edges != shadow_edges
+    assert _edges_csv(exact["shadowcut_plan.csv"]) == milp_edges
+    assert _edges_json(exact["shadowcut_report.json"]) == milp_edges
+    assert json.loads(exact["shadowcut_report.json"])["strategy"] == "milp"
+
+    for name in ("remediate.ps1", "rollback.ps1"):
+        script = exact[name].decode(SCRIPT_ENCODING)
+        assert script.count("$src = ") == len(milp_steps)
+        for step in milp_steps:
+            src, dst = step["edge"].split(" -> ")
+            assert f"$src = '{src}'" in script and f"$dst = '{dst}'" in script
+
+
+def test_milp_scripts_stay_dry_run(downloads):
+    # With user_1 owned, the optimum removes a group membership: a real cmdlet, not a notice
+    at = _run("en")
+    at.segmented_control(key="plan_en").set_value("milp")
+    exact = _export(at, downloads)
+    for name, cmdlet in (("remediate.ps1", "Remove-ADGroupMember"), ("rollback.ps1", "Add-ADGroupMember")):
+        lines = exact[name].decode(SCRIPT_ENCODING).splitlines()
+        commands = [line for line in lines if line.startswith(cmdlet)]
+        assert commands and all(line.endswith("-WhatIf") for line in commands)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_milp_control_is_disabled_past_the_path_limit(lang, monkeypatch, downloads):
+    at = _run(lang)
+    at.multiselect[0].set_value([]).run()
+    at.slider(key="max_cuts_slider").set_value(1).run()
+    at.segmented_control(key=f"plan_{lang}").set_value("milp")
+    _export(at, downloads)
+
+    monkeypatch.setattr(service, "MAX_EXACT_PATHS", 5)
+    shadow = _export(at, downloads)
+    control = at.segmented_control(key=f"plan_{lang}_off")
+    assert control.disabled and control.value == "shadowcut"
+    assert t(lang, "milp_off", n=14, limit=5) in [i.value for i in at.info]
+    assert _edges_csv(shadow["shadowcut_plan.csv"]) == [s["edge"] for s in _expected_steps("shadowcut")]
+
+    monkeypatch.setattr(service, "MAX_EXACT_PATHS", 1500)
+    exact = _export(at, downloads)
+    assert at.segmented_control(key=f"plan_{lang}").value == "milp"
+    assert _edges_csv(exact["shadowcut_plan.csv"]) == [s["edge"] for s in _expected_steps("milp")]
+
+
+def test_chosen_plan_survives_language_switch(downloads):
+    at = _run("en")
+    at.multiselect[0].set_value([]).run()
+    at.slider(key="max_cuts_slider").set_value(1).run()
+    at.segmented_control(key="plan_en").set_value("milp")
+    _export(at, downloads)
+
+    at.session_state["lang"] = "ru"
+    switched = _export(at, downloads)
+    assert at.segmented_control(key="plan_ru").value == "milp"
+    assert _edges_csv(switched["shadowcut_plan.csv"]) == [s["edge"] for s in _expected_steps("milp")]
