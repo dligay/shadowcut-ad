@@ -9,15 +9,20 @@ from dataclasses import dataclass
 import networkx as nx
 import streamlit as st
 
-from src.bh_loader import get_owned_nodes, load_bloodhound_json, parse_uploaded_json_bytes
+from src.bh_loader import get_owned_nodes
 from src.generator import generate_synthetic_ad_graph
 from src.hardener import build_sample_ad_graph
 from src.i18n import t
+from src.sharphound import UploadError, load_uploads
 
 DEFAULT_TARGET = "DOMAIN_ADMINS"
 MAX_UPLOAD_MB = 20
 MAX_NODES = 20_000
 MAX_EDGES = 100_000
+# Zip archives, such as the one SharpHound writes
+MAX_UNZIPPED_MB = 100
+MAX_ZIP_MEMBERS = 100
+MAX_ZIP_RATIO = 200
 
 
 @dataclass(frozen=True)
@@ -69,18 +74,38 @@ def choice(
 
 
 def _load_file(lang: str) -> GraphData:
-    uploaded = st.file_uploader(t(lang, "bh_upload"), type=["json"], key="bh_json_uploader")
-    if uploaded is None:
+    uploaded = st.file_uploader(
+        t(lang, "bh_upload"),
+        type=["json", "zip"],
+        accept_multiple_files=True,
+        key="bh_json_uploader",
+    )
+    if not uploaded:
         return GraphData(None, "file-none")
-    if uploaded.size > MAX_UPLOAD_MB * 1024 * 1024:
+    if sum(f.size for f in uploaded) > MAX_UPLOAD_MB * 1024 * 1024:
         message = t(lang, "upload_too_large", limit=MAX_UPLOAD_MB)
         return GraphData(None, "file-too-large", limit_error=message)
-    raw = uploaded.getvalue()
-    data_id = f"file-{hashlib.sha256(raw).hexdigest()[:16]}"
+    files = [(f.name, f.getvalue()) for f in uploaded]
+    digests = sorted(hashlib.sha256(raw).hexdigest() for _, raw in files)
+    data_id = f"file-{hashlib.sha256(''.join(digests).encode()).hexdigest()[:16]}"
     try:
-        graph = load_bloodhound_json(
-            parse_uploaded_json_bytes(raw), target_label=DEFAULT_TARGET
+        graph = load_uploads(
+            files,
+            DEFAULT_TARGET,
+            max_unzipped_bytes=MAX_UNZIPPED_MB * 1024 * 1024,
+            max_members=MAX_ZIP_MEMBERS,
+            max_ratio=MAX_ZIP_RATIO,
         )
+    except UploadError as exc:
+        message = {
+            "zip_bad": t(lang, "zip_bad"),
+            "zip_too_many": t(lang, "zip_too_many", limit=MAX_ZIP_MEMBERS),
+            "zip_too_big": t(lang, "zip_too_big", limit=MAX_UNZIPPED_MB),
+            "zip_ratio": t(lang, "zip_ratio", limit=MAX_ZIP_RATIO),
+            "upload_no_json": t(lang, "upload_no_json"),
+            "upload_mixed": t(lang, "upload_mixed"),
+        }[exc.code]
+        return GraphData(None, data_id, limit_error=message)
     except Exception as exc:  # any malformed export must end as a message, never as demo data
         return GraphData(None, data_id, error=f"{type(exc).__name__}: {exc}")
     nodes, edges = graph.number_of_nodes(), graph.number_of_edges()

@@ -8,7 +8,7 @@ In the AD attack-graph hardening literature (shortest-path / minimum-cut blockin
 
 - **Active Directory Graph Sources (`src/generator.py`, `src/bh_loader.py`):**
   - Reproducible synthetic AD graph generator with configurable users, groups, computers, extra edges, deterministic `num_owned` entry-node sampling, and `seed`.
-  - BloodHound JSON export loader supporting both SharpHound collections and universal `{nodes, edges}` schemas, parsing `owned` / `Properties.owned` flags and normalizing target nodes (default: `DOMAIN_ADMINS`).
+  - BloodHound export loader for SharpHound / BloodHound CE files and zips (see below), flat `{users, groups, computers}` dictionaries, and universal `{nodes, edges}` schemas, parsing `owned` / `Properties.owned` flags and normalizing target nodes (default: `DOMAIN_ADMINS`).
   - Built-in sample AD graph (`build_sample_ad_graph`) for quick testing and demos.
 - **Budgeted Attack-Path Interdiction & Exact MILP (`src/hardener.py`):**
   - **ShadowCut (`hits / cost`):** greedy interdiction prioritizing edges with the highest ratio of severed simple attack paths to remediation cost.
@@ -21,6 +21,18 @@ In the AD attack-graph hardening literature (shortest-path / minimum-cut blockin
   - Generates dry-run (`-WhatIf`) `remediate.ps1` and reverse-ordered `rollback.ps1` scripts with ACL backup hints (`Export-Clixml`), without executing live AD mutations.
   - Dark-mode graph rendering highlighting recommended edge cuts and `owned` entry nodes, plus `CSV`/`JSON` report exports.
 
+## SharpHound Input
+
+Written against the SharpHoundCommon and BloodHound source code and tested only on synthetic fixtures: **it has not been tested on a real export yet**.
+
+- **Files:** several `{"meta", "data"}` JSON files and/or SharpHound zips, read in memory. Used object types: users, groups, computers, domains.
+- **Edges:** group and primary group membership; sessions; local Administrators, Remote Desktop Users, Distributed COM Users and Remote Management Users; constrained and resource-based delegation, unconstrained delegation; SID history; gMSA/sMSA password dumping; ACEs that give control of a user, group, computer or domain; DCSync (`GetChanges` and `GetChangesAll` held by the same principal).
+- **Target:** `DOMAIN_ADMINS` stands for Domain Admins (RID 512), Enterprise Admins (519), `BUILTIN\Administrators`, the domain object and writable domain controllers.
+- **Skipped:** GPOs, OUs, containers and their inheritance, `GPOChanges`, certificate services (ADCS), trusts, user rights assignments, `SPNTargets`, `WriteGPLink`, `GetChangesInFilteredSet`, and BloodHound's post-processed edges (implicit `Everyone` / `Authenticated Users` membership, DCSync combined from two different groups, owner-rights analysis).
+- `CanRDP` comes from Remote Desktop Users membership alone, without checking the logon right, so it can overstate access.
+- A link that carries several rights costs as much as the most expensive one, and cutting it means removing all of them.
+- Scripts identify AD objects by SID and run against the current domain only.
+
 ## Project Structure
 
 ```text
@@ -31,6 +43,7 @@ shadowcut-ad/
 ├── README.md               # Project documentation
 ├── src/
 │   ├── bh_loader.py        # BloodHound JSON parser and normalizer
+│   ├── sharphound.py       # SharpHound files and zips
 │   ├── generator.py        # Synthetic AD graph generator
 │   ├── hardener.py         # Path enumeration, greedy/budgeted/MILP hardening, and node features
 │   ├── benchmark.py        # Multi-seed strategy evaluation & optimality gap

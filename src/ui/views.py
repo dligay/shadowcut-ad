@@ -161,7 +161,7 @@ def _choose_plan(analysis: Analysis, lang: str) -> str:
     return strategy
 
 
-def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
+def render_remediation(analysis: Analysis, graph, is_demo: bool, lang: str) -> None:
     strategy = _choose_plan(analysis, lang)
     plan = analysis.steps(strategy)
     if not plan:
@@ -171,7 +171,7 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
         st.warning(t(lang, "demo_scripts"))
 
     scripts = generate_remediation_scripts(
-        plan, target=analysis.target, truncated=analysis.truncated
+        plan, target=analysis.target, truncated=analysis.truncated, graph=graph
     )
     scripts_col, reports_col = st.columns(2)
     with scripts_col.container(border=True, key="card_scripts"):
@@ -299,6 +299,8 @@ def render_strategies(analysis: Analysis, graph: nx.DiGraph, lang: str) -> None:
         cuts, bench = st.session_state.get("benchmark", (None, []))
         if cuts == analysis.max_cuts:
             names = BENCHMARK_STRATEGIES
+            if any(r["truncated"] for r in bench):
+                st.warning(t(lang, "gap_truncated"))
             _table(
                 [{**r, "strategy": t(lang, f"strategy_{names[r['strategy']]}")} for r in bench],
                 [

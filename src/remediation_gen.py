@@ -19,6 +19,15 @@ SCRIPT_ENCODING = "utf-8-sig"
 _SINGLE_QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
 # Control, invisible/bidi, surrogate, and line/paragraph separator characters
 _UNSAFE_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
+# A SID, possibly prefixed with the domain name as SharpHound does for well-known principals
+_SID = re.compile(r"(?:[A-Z0-9._-]*?-)?(S-1(?:-\d+)+)", re.IGNORECASE)
+_ACL_RELATIONS = {
+    "GenericAll", "GenericWrite", "WriteDACL", "WriteOwner", "DCSync", "AllExtendedRights",
+    "AddMember", "AddSelf", "ForceChangePassword", "AddKeyCredentialLink", "WriteSPN",
+    "AddAllowedToAct", "WriteAccountRestrictions", "ReadLAPSPassword",
+}  # fmt: skip
+# Relations whose commands look objects up in AD, which needs a SID and not a BloodHound name
+_BY_SID = _ACL_RELATIONS | {"MemberOf", "AllowedToDelegate", "AdminTo", "CanRDP"}
 
 
 def _is_safe(value: str) -> bool:
@@ -48,6 +57,17 @@ def _step_header(title: str, color: str, step: int, src: str, dst: str, relation
     ]
 
 
+def _use_sids(relation: str, sids: tuple[str, str] | None) -> list[str]:
+    """Point the commands at SIDs. A computer keeps its DNS name for Invoke-Command."""
+    if sids is None or relation not in _BY_SID:
+        return []
+    lines = [f"$src = {_ps_literal(sids[0])}"]
+    if relation not in {"AdminTo", "CanRDP"}:
+        lines.append(f"$dst = {_ps_literal(sids[1])}")
+    lines.append("Write-Host ('  AD identifiers: {0} -> {1}' -f $src, $dst)")
+    return lines
+
+
 def _skipped_block(title: str, step: int, edge_label: str) -> list[str]:
     """No commands for a step whose principals cannot be identified reliably."""
     return [
@@ -63,25 +83,33 @@ def _notice(text: str) -> str:
     return f"Write-Host ('  {text}' -f $relation, $src, $dst) -ForegroundColor Yellow"
 
 
-def _remediate_block(step: int, src: str, dst: str, relation: str, cost: float) -> list[str]:
+def _remediate_block(
+    step: str, src: str, dst: str, relation: str, cost: float, sids: tuple[str, str] | None = None
+) -> list[str]:
     lines = [
         f"# --- Step {step}: Sever edge (cost={cost}) ---",
         *_step_header("Step", "Cyan", step, src, dst, relation),
+        *_use_sids(relation, sids),
     ]
 
     if relation == "MemberOf":
+        member = "$_.SID.Value" if sids else "$_.SamAccountName"
         lines.extend(
             [
-                "# Pre-change check: Get-ADGroupMember -Identity $dst | Where-Object { $_.SamAccountName -eq $src }",
+                f"# Pre-change check: Get-ADGroupMember -Identity $dst | Where-Object {{ {member} -eq $src }}",
                 "Remove-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf",
                 "# Remove -WhatIf above after change-window approval to apply.",
             ]
         )
-    elif relation in {"GenericAll", "WriteDACL", "DCSync"}:
+    elif relation in _ACL_RELATIONS:
+        match, trustee = "Name", "([string]$_.IdentityReference).Contains($src)"
+        if sids:
+            match = "objectSid"
+            trustee = "$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $src"
         lines.extend(
             [
                 "# ACL / Replication Privilege Review:",
-                "# 1) Inspect ACL: $dn = (Get-ADObject -Filter 'Name -eq $dst').DistinguishedName; (Get-Acl \"AD:$dn\").Access | Where-Object { ([string]$_.IdentityReference).Contains($src) }",
+                f"# 1) Inspect ACL: $dn = (Get-ADObject -Filter '{match} -eq $dst').DistinguishedName; (Get-Acl \"AD:$dn\").Access | Where-Object {{ {trustee} }}",
                 f"# 2) Backup ACL before modifying: (Get-Acl \"AD:$dn\") | Export-Clixml '.\\backup_step{step}.xml'",
                 "# 3) Remove ACE via ADUC / dsacls / Set-Acl after owner sign-off (dry-run placeholder):",
                 _notice("[MANUAL ACL REVIEW REQUIRED] Revoke {0} for {1} on {2}"),
@@ -103,6 +131,22 @@ def _remediate_block(step: int, src: str, dst: str, relation: str, cost: float) 
                 _notice("[SESSION HYGIENE] Restrict interactive/delegated logons for {2} on {1}"),
             ]
         )
+    elif relation == "AllowedToDelegate" and sids:
+        lines.extend(
+            [
+                "# Delegation review (the source may be a user or a computer):",
+                "# Get-ADObject -Filter 'objectSid -eq $src' -Properties msDS-AllowedToDelegateTo",
+                "# Get-ADObject -Filter 'objectSid -eq $src' | Set-ADObject -Clear 'msDS-AllowedToDelegateTo' -WhatIf",
+                _notice("[DELEGATION REVIEW] Audit and scope delegation from {1} to {2}"),
+            ]
+        )
+    elif relation == "PrimaryGroup":
+        lines.extend(
+            [
+                "# A primary group cannot be removed with Remove-ADGroupMember: set another one first.",
+                _notice("[PRIMARY GROUP REVIEW] {2} is the primary group of {1}"),
+            ]
+        )
     elif relation == "AllowedToDelegate":
         lines.extend(
             [
@@ -119,10 +163,13 @@ def _remediate_block(step: int, src: str, dst: str, relation: str, cost: float) 
     return lines
 
 
-def _rollback_block(step: int, src: str, dst: str, relation: str) -> list[str]:
+def _rollback_block(
+    step: str, src: str, dst: str, relation: str, sids: tuple[str, str] | None = None
+) -> list[str]:
     lines = [
         f"# --- Rollback Step {step}: Restore edge ---",
         *_step_header("Rollback", "Magenta", step, src, dst, relation),
+        *_use_sids(relation, sids),
     ]
 
     if relation == "MemberOf":
@@ -132,11 +179,12 @@ def _rollback_block(step: int, src: str, dst: str, relation: str) -> list[str]:
                 "# Remove -WhatIf above only if rollback is authorized.",
             ]
         )
-    elif relation in {"GenericAll", "WriteDACL", "DCSync"}:
+    elif relation in _ACL_RELATIONS:
+        match = "objectSid" if sids else "Name"
         lines.extend(
             [
                 "# Restore backed-up ACL from Export-Clixml snapshot:",
-                f"# $dn = (Get-ADObject -Filter 'Name -eq $dst').DistinguishedName; $acl = Import-Clixml '.\\backup_step{step}.xml'; Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
+                f"# $dn = (Get-ADObject -Filter '{match} -eq $dst').DistinguishedName; $acl = Import-Clixml '.\\backup_step{step}.xml'; Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
                 _notice("[MANUAL ACL ROLLBACK] Restore ACL backup for {2} ({1})"),
             ]
         )
@@ -161,11 +209,14 @@ def generate_remediation_scripts(
     plan: list[dict],
     target: str = "DOMAIN_ADMINS",
     truncated: bool = False,
+    graph=None,
 ) -> dict[str, str]:
     """
     Generate safe, reviewable PowerShell scripts ('remediate.ps1' and 'rollback.ps1')
     for a ShadowCut-AD remediation plan. All mutating cmdlets default to -WhatIf.
     Save the returned text with SCRIPT_ENCODING.
+    With the analyzed `graph`, an edge that carries "grants" (SharpHound data) gets one step
+    per underlying right, with real object names and SIDs.
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     preamble = [
@@ -221,8 +272,24 @@ def generate_remediation_scripts(
             remediate_lines.extend(_skipped_block("Step", step, label))
             rollback_blocks.append(_skipped_block("Rollback", step, label))
             continue
-        remediate_lines.extend(_remediate_block(step, *edge, relation, cost))
-        rollback_blocks.append(_rollback_block(step, *edge, relation))
+        grants = None
+        if graph is not None and graph.has_edge(*edge):
+            grants = graph.edges[edge].get("grants")
+        if not grants:
+            remediate_lines.extend(_remediate_block(step, *edge, relation, cost))
+            rollback_blocks.append(_rollback_block(step, *edge, relation))
+            continue
+        for index, grant in enumerate(grants, start=1):
+            number = f"{step}.{index}" if len(grants) > 1 else str(step)
+            names, right = (grant["src"], grant["dst"]), grant["relation"]
+            found = [_SID.fullmatch(grant[key]) for key in ("src_sid", "dst_sid")]
+            sids = (found[0][1], found[1][1]) if all(found) else None
+            if sids is None and right in _BY_SID:
+                remediate_lines.extend(_skipped_block("Step", number, label))
+                rollback_blocks.append(_skipped_block("Rollback", number, label))
+                continue
+            remediate_lines.extend(_remediate_block(number, *names, right, cost, sids))
+            rollback_blocks.append(_rollback_block(number, *names, right, sids))
 
     for block in reversed(rollback_blocks):
         rollback_lines.extend(block)

@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 
+import networkx as nx
 import pytest
 
 from src.bh_loader import load_bloodhound_json
@@ -157,6 +158,16 @@ def test_powershell_parser_sees_no_injected_commands(shell, tmp_path):
                 file_name = f"{p_idx}_{r_idx}_{name}"
                 (scripts_dir / file_name).write_bytes(text.encode(SCRIPT_ENCODING))
                 expected[file_name] = payload
+
+    # SharpHound grants carry the raw names, which the edge label check never sees
+    sids = {"src_sid": "S-1-5-21-1-2-3-1101", "dst_sid": "S-1-5-21-1-2-3-1200"}
+    for p_idx, payload in enumerate(REJECTED_PAYLOADS):
+        grants = [{"relation": r, "src": payload, "dst": payload, **sids} for r in RELATIONS]
+        graph = nx.DiGraph([("a", "b", {"grants": grants})])
+        for name, text in generate_remediation_scripts(_plan("a", "b"), graph=graph).items():
+            file_name = f"grant{p_idx}_{name}"
+            (scripts_dir / file_name).write_bytes(text.encode(SCRIPT_ENCODING))
+            expected[file_name] = None
 
     inspect, output = tmp_path / "inspect.ps1", tmp_path / "out.json"
     inspect.write_text(_INSPECT, encoding=SCRIPT_ENCODING)

@@ -14,6 +14,17 @@ DEFAULT_RELATION_COST: dict[str, float] = {
     "GenericAll": 3.5,
     "AllowedToDelegate": 4.0,
     "DCSync": 5.0,
+    "PrimaryGroup": 5.0,
+    "GenericWrite": 3.0,
+    "WriteOwner": 3.0,
+    "Owns": 3.0,
+    "AllExtendedRights": 3.0,
+    "AllowedToAct": 3.0,
+    "DumpSMSAPassword": 3.0,
+    "HasSIDHistory": 3.5,
+    "CoerceToTGT": 4.0,
+    "CanPSRemote": 2.0,
+    "ExecuteDCOM": 2.0,
 }
 
 

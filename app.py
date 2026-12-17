@@ -40,6 +40,6 @@ threats, remediation, strategies = st.tabs(
 with threats:
     views.render_threats(analysis, lang)
 with remediation:
-    views.render_remediation(analysis, settings.source != "file", lang)
+    views.render_remediation(analysis, settings.data.graph, settings.source != "file", lang)
 with strategies:
     views.render_strategies(analysis, settings.data.graph, lang)
