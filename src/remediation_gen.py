@@ -26,6 +26,11 @@ _ACL_RELATIONS = {
     "AddMember", "AddSelf", "ForceChangePassword", "AddKeyCredentialLink", "WriteSPN",
     "AddAllowedToAct", "WriteAccountRestrictions", "ReadLAPSPassword",
 }  # fmt: skip
+# Built-in local groups by relation. Commands use the SID because Windows localizes the names.
+_LOCAL_GROUPS = {
+    "AdminTo": ("Administrators", "S-1-5-32-544"),
+    "CanRDP": ("Remote Desktop Users", "S-1-5-32-555"),
+}
 # Relations whose commands look objects up in AD, which needs a SID and not a BloodHound name
 _BY_SID = _ACL_RELATIONS | {"MemberOf", "AllowedToDelegate", "AdminTo", "CanRDP"}
 
@@ -42,8 +47,11 @@ def _ps_literal(value: str) -> str:
 
 def _parse_edge(edge_label: str) -> tuple[str, str] | None:
     """Split 'src -> dst'. None if a name is unsafe or the split is ambiguous."""
-    src, arrow, dst = (part.strip() for part in edge_label.partition(" -> "))
+    src, arrow, dst = edge_label.partition(" -> ")
     if not arrow or "->" in src or "->" in dst or not (_is_safe(src) and _is_safe(dst)):
+        return None
+    # Trimming would retarget the step: U+00A0 and U+3000 are part of a principal's name
+    if src != src.strip() or dst != dst.strip():
         return None
     return src, dst
 
@@ -115,12 +123,12 @@ def _remediate_block(
                 _notice("[MANUAL ACL REVIEW REQUIRED] Revoke {0} for {1} on {2}"),
             ]
         )
-    elif relation in {"AdminTo", "CanRDP"}:
-        group = "Administrators" if relation == "AdminTo" else "Remote Desktop Users"
+    elif relation in _LOCAL_GROUPS:
+        group, group_sid = _LOCAL_GROUPS[relation]
         lines.extend(
             [
                 "# Local privilege review on the destination computer:",
-                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Remove-LocalGroupMember -Group '{group}' -Member $using:src -WhatIf }}",
+                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Remove-LocalGroupMember -SID '{group_sid}' -Member $using:src -WhatIf }}",
                 _notice(f"[GPO / LOCAL GROUP REVIEW] Remove {{1}} from {group} on {{2}}"),
             ]
         )
@@ -188,11 +196,11 @@ def _rollback_block(
                 _notice("[MANUAL ACL ROLLBACK] Restore ACL backup for {2} ({1})"),
             ]
         )
-    elif relation in {"AdminTo", "CanRDP"}:
-        group = "Administrators" if relation == "AdminTo" else "Remote Desktop Users"
+    elif relation in _LOCAL_GROUPS:
+        group, group_sid = _LOCAL_GROUPS[relation]
         lines.extend(
             [
-                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Add-LocalGroupMember -Group '{group}' -Member $using:src -WhatIf }}",
+                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Add-LocalGroupMember -SID '{group_sid}' -Member $using:src -WhatIf }}",
                 _notice(f"[GPO / LOCAL GROUP ROLLBACK] Re-add {{1}} to {group} on {{2}}"),
             ]
         )

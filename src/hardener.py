@@ -11,6 +11,7 @@ MAX_PATHS = 5000
 MAX_SEARCH_STEPS = 200_000  # edges examined, which also bounds dead-end exploration
 # Above this node betweenness is estimated from a sample of nodes
 MAX_EXACT_BETWEENNESS_NODES = 1000
+MILP_TIME_LIMIT = 10.0  # seconds
 
 
 def build_sample_ad_graph() -> nx.DiGraph:
@@ -480,6 +481,7 @@ def find_optimal_milp_cuts(
     Exact Mixed-Integer Linear Programming (MILP) solver for budgeted attack-path interdiction.
 
     max_steps limits the length of the considered paths; max_cuts limits the number of cut edges.
+    "optimal" is False if the solver failed or ran out of time: there are then no cuts.
     """
     paths = _collect_simple_paths(
         G,
@@ -500,6 +502,7 @@ def find_optimal_milp_cuts(
             "total_cost": 0.0,
             "budget": max_budget,
             "solver_status": "trivial",
+            "optimal": True,
             "truncated": paths.truncated,
         }
 
@@ -528,6 +531,7 @@ def find_optimal_milp_cuts(
             "total_cost": 0.0,
             "budget": max_budget,
             "solver_status": "no_cuttable_edges",
+            "optimal": True,
             "truncated": paths.truncated,
         }
 
@@ -577,11 +581,17 @@ def find_optimal_milp_cuts(
         cuts_row[:num_edges] = 1.0
         constraints.append(LinearConstraint(cuts_row, lb=-np.inf, ub=float(max_cuts)))
 
-    res = milp(c=c_obj, integrality=integrality, bounds=bounds, constraints=constraints)
+    res = milp(
+        c=c_obj,
+        integrality=integrality,
+        bounds=bounds,
+        constraints=constraints,
+        options={"time_limit": MILP_TIME_LIMIT},
+    )
 
     cut_edges: list[tuple[str, str]] = []
     total_cost = 0.0
-    if res.x is not None:
+    if res.success and res.x is not None:  # a time-out may still carry a non-optimal x
         x_sol = res.x[:num_edges]
         for idx, (u, v) in enumerate(candidate_edges):
             if x_sol[idx] > 0.5:
@@ -603,6 +613,7 @@ def find_optimal_milp_cuts(
         "total_cost": round(float(total_cost), 4),
         "budget": max_budget,
         "solver_status": getattr(res, "message", str(res.status)),
+        "optimal": bool(res.success),
         "truncated": paths.truncated,  # the optimum covers only part of the paths
     }
 

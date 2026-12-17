@@ -202,6 +202,7 @@ def render_sidebar(lang: str) -> Settings:
             format_func={"en": "English", "ru": "Русский"}.get,
             required=True,
             key="lang",
+            label_visibility="collapsed",
             width="stretch",
         )
     return Settings(source, data, target, owned, max_cuts, max_budget)

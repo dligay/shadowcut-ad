@@ -1,5 +1,6 @@
 """Layered attack-path drawing: entry points on the left, the target on the right."""
 
+import math
 from collections import Counter
 
 import networkx as nx
@@ -8,12 +9,14 @@ from matplotlib.figure import Figure
 SURFACE, NODE, LINE, MUTED = "#0D0D0D", "#1A1A1A", "#525252", "#A3A3A3"
 TEXT, RED, RED_DARK = "#F5F5F5", "#EF4444", "#DC2626"
 MAX_LABEL = 18
+WIDTH = 9.0  # inches
+CHAR_PT = 6.4  # generous width of one label character at 9 pt
 
 
-def _short(name: str) -> str:
+def _short(name: str, limit: int = MAX_LABEL) -> str:
     """Drop the domain suffix and cap the length so neighbouring labels cannot collide."""
     base = name.split("@", 1)[0] or name
-    return base if len(base) <= MAX_LABEL else base[: MAX_LABEL - 1] + "…"
+    return base if len(base) <= limit else base[: limit - 1] + "…"
 
 
 def layered_positions(
@@ -76,8 +79,22 @@ def render_attack_paths(
         keep |= owned
     positions, hidden = layered_positions(paths, target, keep)
 
-    rows = max((2 * abs(y) + 1 for _, y in positions.values()), default=1)
-    fig = Figure(figsize=(12, max(2.6, 0.62 * rows + 0.5)), facecolor=SURFACE)
+    xs = [x for x, _ in positions.values()] or [0.0]
+    span = max(xs) - min(xs)
+    # Points between columns. If labels do not fit, every other column is labelled above its
+    # nodes, which gives each label two columns of room.
+    spacing = WIDTH * 72 / (span + 0.9)
+    stagger = max((len(_short(node)) for node in positions), default=0) * CHAR_PT > spacing
+    pad, limit, row_height = 0.45, MAX_LABEL, 0.62
+    if stagger:
+        pad, row_height = 1.0, 0.8  # room for the wider labels, on both sides of a row
+        limit = max(4, min(MAX_LABEL, int(2 * WIDTH * 72 / (span + 2 * pad) / CHAR_PT)))
+        # One row grid for all columns: half rows would push labels above and below together
+        positions = {node: (x, math.floor(y)) for node, (x, y) in positions.items()}
+    ys = [y for _, y in positions.values()] or [0.0]
+    rows = max(ys) - min(ys) + 1
+
+    fig = Figure(figsize=(WIDTH, max(2.6, row_height * rows + 0.5)), facecolor=SURFACE)
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0), facecolor=SURFACE)
     ax.axis("off")
 
@@ -103,6 +120,7 @@ def render_attack_paths(
             )
 
     for node, (x, y) in positions.items():
+        above = stagger and int(x) % 2 != 0
         is_target, is_owned = node == target, node in owned
         ax.plot(
             x, y, "o",
@@ -114,16 +132,15 @@ def render_attack_paths(
         )  # fmt: skip
         # parse_math=False: computer accounts such as PC$ are not formulas
         ax.annotate(
-            _short(node), (x, y), xytext=(0, -11), textcoords="offset points",
-            ha="center", va="top", fontsize=9, color=TEXT, parse_math=False, zorder=4,
+            _short(node, limit), (x, y), xytext=(0, 11 if above else -11), textcoords="offset points",
+            ha="center", va="bottom" if above else "top", fontsize=9, color=TEXT, parse_math=False, zorder=4,
             bbox={"facecolor": SURFACE, "edgecolor": "none", "pad": 0.6, "alpha": 0.85},
         )  # fmt: skip
 
-    bottom = -rows / 2
+    bottom = min(ys) - 0.5
     for x, count in hidden.items():
         ax.text(x, bottom - 0.25, f"+{count}", ha="center", color=MUTED, fontsize=9)
 
-    xs = [x for x, _ in positions.values()] or [0.0]
-    ax.set_xlim(min(xs) - 0.45, max(xs) + 0.45)
-    ax.set_ylim(bottom - 0.45, rows / 2 + 0.1)
+    ax.set_xlim(min(xs) - pad, max(xs) + pad)
+    ax.set_ylim(bottom - 0.45, max(ys) + 0.5 + (0.35 if stagger else 0.1))
     return fig

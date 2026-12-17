@@ -140,6 +140,7 @@ def run_benchmark(
         for name in strategies
     }
 
+    exact_failed = False
     for seed in seeds:
         g = generate_synthetic_ad_graph(
             num_users=num_users,
@@ -173,6 +174,9 @@ def run_benchmark(
             t0 = time.perf_counter()
             out = runner(g, sources, ref_budget)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if isinstance(out, dict) and not out.get("optimal", True):
+                exact_failed = True
+                continue
 
             if include_exact:
                 cut_edges = _edges_from_plan_output(out)
@@ -225,6 +229,10 @@ def run_benchmark(
                     compute_optimality_gap_pct(exact_cut, seed_removed[name])
                 )
 
+    # An average over only the solved seeds would not be comparable with the other rows
+    if exact_failed:
+        del agg["Exact MILP (Optimum)"]
+
     summary = []
     for name, data in agg.items():
         m_init, s_init = _mean_std(data["initial_paths"])
@@ -254,9 +262,12 @@ def run_benchmark(
             "avg_runtime_ms": round(m_rt, 2),
             "std_runtime_ms": round(s_rt, 2),
             "truncated": any(data["truncated"]),
+            "exact_failed": exact_failed,
         }
         if include_exact:
-            has_gap = bool(data["optimality_gap_pct"]) and not any(data["truncated"])
+            has_gap = (
+                bool(data["optimality_gap_pct"]) and not exact_failed and not any(data["truncated"])
+            )
             row["avg_optimality_gap_pct"] = round(m_gap, 2) if has_gap else None
             row["std_optimality_gap_pct"] = round(s_gap, 2) if has_gap else None
         summary.append(row)

@@ -38,6 +38,7 @@ class Analysis:
     milp_steps: list[dict]
     choke_points: list[dict]
     truncated: bool = False  # path limits were hit: every count and share is partial
+    milp_failed: bool = False  # the exact solver ran but did not reach an optimum
 
     @property
     def initial_count(self) -> int:
@@ -209,7 +210,7 @@ def analyze(
             graph, target=target, max_budget=max_budget, max_steps=max_cuts, sources=scope
         )
 
-    milp = None
+    milp, milp_failed = None, False
     # An "optimum" over a partial path set would be misleading
     if not paths.truncated and len(paths) <= MAX_EXACT_PATHS:
         milp = find_optimal_milp_cuts(
@@ -221,6 +222,8 @@ def analyze(
             max_paths=MAX_EXACT_PATHS,
             max_cuts=max_cuts,
         )
+        if not milp["optimal"]:
+            milp, milp_failed = None, True
 
     hits = find_edges_greedy_unweighted(graph, target=target, max_steps=max_cuts, sources=scope)
     cheapest = find_edges_cheapest_first(graph, target=target, max_steps=max_cuts, sources=scope)
@@ -240,4 +243,5 @@ def analyze(
         milp_steps=_steps_from_cuts(graph, paths, milp["cut_edges"]) if milp else [],
         choke_points=find_choke_points(graph, target=target, sources=scope),
         truncated=paths.truncated,
+        milp_failed=milp_failed,
     )

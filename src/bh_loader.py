@@ -1,4 +1,5 @@
 import json
+import math
 from typing import Any
 import networkx as nx
 
@@ -26,6 +27,20 @@ DEFAULT_RELATION_COST: dict[str, float] = {
     "CanPSRemote": 2.0,
     "ExecuteDCOM": 2.0,
 }
+
+
+MAX_EDGE_COST = 1e6
+
+
+def _edge_cost(value: Any) -> float:
+    """A cost from outside must be a finite number: the strategies and the solver divide and sum it."""
+    try:
+        cost = float(value)
+    except (TypeError, ValueError, OverflowError):
+        cost = math.nan
+    if not 0 < cost <= MAX_EDGE_COST:  # also rejects NaN and Infinity
+        raise ValueError(f"edge cost must be above 0 and at most {MAX_EDGE_COST:g}")
+    return cost
 
 
 def _extract_name(item: dict[str, Any], fallback: str) -> str:
@@ -98,7 +113,7 @@ def load_bloodhound_json(
             src = _normalize_target_name(str(edge["source"]), target_label)
             dst = _normalize_target_name(str(edge["target"]), target_label)
             rel = str(edge.get("relation") or edge.get("kind") or "GenericAll")
-            cost = float(edge.get("cost", costs.get(rel, 2.5)))
+            cost = _edge_cost(edge.get("cost", costs.get(rel, 2.5)))
             if src != dst:
                 g.add_edge(src, dst, relation=rel, cost=cost)
         return g
@@ -138,7 +153,7 @@ def load_bloodhound_json(
                     or "unknown_principal"
                 )
                 principal_name = _normalize_target_name(principal_name, target_label)
-                cost = float(costs.get(rel, 2.5))
+                cost = _edge_cost(costs.get(rel, 2.5))
                 if principal_name != node_name:
                     g.add_edge(principal_name, node_name, relation=rel, cost=cost)
 
@@ -148,7 +163,7 @@ def load_bloodhound_json(
                     continue
                 member_name = _extract_name(member, "member")
                 member_name = _normalize_target_name(member_name, target_label)
-                cost = float(costs.get("MemberOf", 1.2))
+                cost = _edge_cost(costs.get("MemberOf", 1.2))
                 if member_name != node_name:
                     g.add_edge(member_name, node_name, relation="MemberOf", cost=cost)
 
@@ -168,7 +183,7 @@ def load_bloodhound_json(
                     )
                     if user_name:
                         user_name = _normalize_target_name(user_name, target_label)
-                        cost = float(costs.get("HasSession", 2.5))
+                        cost = _edge_cost(costs.get("HasSession", 2.5))
                         if node_name != user_name:
                             g.add_edge(
                                 node_name, user_name, relation="HasSession", cost=cost
