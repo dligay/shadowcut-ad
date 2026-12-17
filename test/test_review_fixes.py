@@ -167,3 +167,10 @@ def test_graph_labels_do_not_collide_on_wide_graphs(hops):
 def test_streamlit_upload_limit_matches_the_sidebar():
     config = tomllib.loads((ROOT / ".streamlit/config.toml").read_text(encoding="utf-8"))
     assert config["server"]["maxUploadSize"] == sidebar.MAX_UPLOAD_MB
+
+
+def test_non_string_role_is_converted_to_text():
+    from src.bh_loader import load_bloodhound_json
+
+    g = load_bloodhound_json({"nodes": [{"id": "a", "role": 0}], "edges": []})
+    assert g.nodes["a"]["role"] == "0"

@@ -69,6 +69,9 @@ def _read_zip(raw: bytes, max_bytes: int, max_members: int, max_ratio: int) -> l
             for info in members:
                 if info.is_dir() or not info.filename.lower().endswith(".json"):
                     continue
+                # bzip2 and LZMA expand a whole input block at once, before any limit can act
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise UploadError("zip_bad")
                 chunks, size = [], 0
                 with archive.open(info) as stream:
                     # Count what really comes out: the sizes in the header can lie
@@ -186,6 +189,8 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
             owned = _extract_owned({"owned": obj.get("owned"), "Properties": _properties(obj)})
             g.add_node(node(sid), role=role, owned=owned)
 
+    seen: set[tuple[str, str, str]] = set()  # a list scan is quadratic on collapsed edges
+
     def link(src_sid: Any, dst_sid: Any, relation: str) -> None:
         src_sid, dst_sid = _sid(src_sid), _sid(dst_sid)
         if not src_sid or not dst_sid or src_sid == dst_sid:
@@ -193,6 +198,9 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         src, dst = node(src_sid), node(dst_sid)
         if src in (dst, target_label):  # what the target can do is past the end of a path
             return
+        if (src_sid, dst_sid, relation) in seen:
+            return
+        seen.add((src_sid, dst_sid, relation))
         grant = {
             "relation": relation,
             "src": names.get(src_sid, src_sid),
@@ -205,8 +213,7 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
             g.add_edge(src, dst, relation=relation, cost=cost, grants=[grant])
             return
         data = g.edges[src, dst]
-        if grant not in data["grants"]:
-            data["grants"].append(grant)  # cutting the edge means removing every one of these
+        data["grants"].append(grant)  # cutting the edge means removing every one of these
         if cost > data["cost"]:
             data.update(relation=relation, cost=cost)
 

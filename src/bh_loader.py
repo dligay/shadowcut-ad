@@ -105,7 +105,7 @@ def load_bloodhound_json(
             node_id = _normalize_target_name(node_id, target_label)
             g.add_node(
                 node_id,
-                role=node.get("role", "entity"),
+                role=str(node.get("role", "entity")),
                 owned=_extract_owned(node) if node_id != target_label else False,
             )
 
@@ -196,6 +196,8 @@ def parse_uploaded_json_bytes(raw_bytes: bytes) -> dict[str, Any]:
     """Безопасно парсит сырые байты загруженного JSON-файла."""
     decoded = raw_bytes.decode("utf-8-sig")
     parsed = json.loads(decoded)
+    # JSON may escape an unpaired surrogate, which no later UTF-8 output can encode
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")
     if not isinstance(parsed, dict):
         raise ValueError("Корневой элемент JSON должен быть объектом ({...}).")
     return parsed

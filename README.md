@@ -31,7 +31,8 @@ Written against the SharpHoundCommon and BloodHound source code and tested only 
 - **Skipped:** GPOs, OUs, containers and their inheritance, `GPOChanges`, certificate services (ADCS), trusts, user rights assignments, `SPNTargets`, `WriteGPLink`, `GetChangesInFilteredSet`, and BloodHound's post-processed edges (implicit `Everyone` / `Authenticated Users` membership, DCSync combined from two different groups, owner-rights analysis).
 - `CanRDP` comes from Remote Desktop Users membership alone, without checking the logon right, so it can overstate access.
 - A link that carries several rights costs as much as the most expensive one, and cutting it means removing all of them.
-- Scripts identify AD objects by SID and run against the current domain only.
+- Scripts identify AD objects by SID and run against the current domain. For `BUILTIN` groups they name the domain from the upload with `-Server`; those membership commands stay commented until you confirm the domain is yours.
+- Delegation steps (commented) remove only the target's SPNs, after saving the current list.
 
 ## Project Structure
 

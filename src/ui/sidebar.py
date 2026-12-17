@@ -108,7 +108,9 @@ def _load_file(lang: str) -> GraphData:
         return GraphData(None, data_id, limit_error=message)
     except Exception as exc:  # any malformed export must end as a message, never as demo data
         return GraphData(None, data_id, error=f"{type(exc).__name__}: {exc}")
-    nodes, edges = graph.number_of_nodes(), graph.number_of_edges()
+    nodes = graph.number_of_nodes()
+    # Every right behind a link costs memory and script lines, so each one counts
+    edges = sum(len(grants or [None]) for _, _, grants in graph.edges(data="grants"))
     if nodes > MAX_NODES or edges > MAX_EDGES:
         message = t(
             lang,

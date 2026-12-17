@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 import zipfile
 
 import pytest
@@ -138,6 +139,7 @@ def test_domain_controllers_are_the_target():
     plan = [{"step": 1, "edge": f"C -> {T}", "relation": "AdminTo", "cost": 2.5}]
     text = generate_remediation_scripts(plan, graph=g)["remediate.ps1"]
     assert "$dst = 'DC1.EXAMPLE.TEST'" in text and f"$src = '{CAROL}'" in text
+    assert f"$dstSid = '{dc}'" in text
 
 
 def test_zip_and_separate_files_give_the_same_graph():
@@ -200,7 +202,8 @@ def test_scripts_cover_every_right_and_use_sids():
     assert f"$dst = '{DOM}'" in text
     assert "PRIMARY GROUP REVIEW" in text and text.count("\nRemove-ADGroupMember") == 1
     # Local groups: SID for the member, DNS name for Invoke-Command
-    assert f"$dst = '{P}'" in text and f"$src = '{HELP}'" in text
+    assert f"$dstSid = '{PC}'" in text and f"$src = '{HELP}'" in text
+    assert "-ComputerName (Get-ADComputer -Identity $dstSid).DNSHostName " in text
 
 
 def test_hostile_names_and_identifiers_stay_quoted():
@@ -260,5 +263,109 @@ def test_app_reports_every_zip_limit(lang, monkeypatch):
 def test_app_reports_malformed_sharphound(lang):
     at = _run(lang, "file")
     raw = _doc("users", {"Properties": {}})
+    at.file_uploader(key="bh_json_uploader").upload("u.json", raw, "application/json").run()
+    assert not at.exception and [e.value for e in at.error] == [t(lang, "bh_parse_err")]
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_block_compressed_members_are_refused(method):
+    with pytest.raises(UploadError, match="zip_bad"):
+        _load({"a.zip": _zip(_files(), method)})
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_unpaired_surrogates_are_refused(packed):
+    raw = _doc("users", _obj(ALICE, "a\udfff"))  # json.dumps writes it as an escape
+    files = {"a.zip": _zip({"u.json": raw})} if packed else {"u.json": raw}
+    with pytest.raises(UnicodeError):
+        _load(files)
+
+
+def _scripts(files, relation):
+    g = _load(files)
+    plan = [
+        {"step": i, "edge": f"{u} -> {v}", "relation": d["relation"], "cost": 1.0}
+        for i, (u, v, d) in enumerate(g.edges(data=True), 1)
+        if d["relation"] == relation
+    ]
+    return generate_remediation_scripts(plan, graph=g)
+
+
+def test_builtin_groups_are_asked_in_their_own_domain():
+    groups = [
+        _obj(f"{d}.TEST-S-1-5-32-549", f"SERVER OPERATORS@{d}.TEST", Members=_ref(ALICE),
+             Aces=[_ace(BOB, "GenericAll")])
+        for d in "AB"
+    ]  # fmt: skip
+    files = {"groups.json": _doc("groups", *groups)}
+    for name, text in _scripts(files, "MemberOf").items():
+        lines = text.splitlines()
+        commands = [line for line in lines if line.startswith(("# Add-AD", "# Remove-AD"))]
+        assert len(commands) == 2 and all(" -Server $server " in line for line in commands), name
+        # The server comes from the upload, so nothing that runs may contact it
+        assert not any("-Server" in line for line in lines if not line.startswith("#")), name
+        assert text.count("[CHECK DOMAIN]") == 2
+        assert "$server = 'A.TEST'" in text and "$server = 'B.TEST'" in text
+    for text in _scripts(files, "GenericAll").values():
+        assert "-Filter 'objectSid -eq $dst' -Server $server)" in text
+
+
+@pytest.mark.parametrize("sid", ["S-1-5-32-549", "-S-1-5-32-549"])
+def test_builtin_group_without_a_domain_is_left_to_review(sid):
+    files = {"groups.json": _doc("groups", _obj(sid, "OPS", Members=_ref(ALICE)))}
+    for text in _scripts(files, "MemberOf").values():
+        assert "SKIPPED" in text and "ADGroupMember" not in text
+
+
+def test_repeated_rights_are_kept_once_and_count_toward_the_limit(monkeypatch):
+    dcs = [_obj(f"{DOM}-{rid}", f"DC{rid}", IsDC=True, Aces=[_ace(ALICE, "GenericAll")] * 2)
+           for rid in (2001, 2002, 2003)]  # fmt: skip
+    raw = _doc("computers", *dcs)
+    g = _load({"c.json": raw})
+    assert g.number_of_edges() == 1 and len(g.edges[ALICE, T]["grants"]) == 3
+    monkeypatch.setattr(sidebar, "MAX_EDGES", 2)
+    at = _run("en", "file")
+    at.file_uploader(key="bh_json_uploader").upload("c.json", raw, "application/json").run()
+    assert [e.value for e in at.error] == [
+        t("en", "graph_too_large", nodes=2, edges=3, max_nodes=20_000, max_edges=2)
+    ]
+
+
+def test_delegation_removes_only_the_target_and_keeps_a_backup():
+    scripts = _scripts(_files(), "AllowedToDelegate")
+    text = scripts["remediate.ps1"]
+    assert "-Clear" not in text
+    assert text.index("Set-Content") < text.index("-Remove @{ 'msDS-AllowedToDelegateTo' = $spns } -WhatIf")
+    assert "backup_delegation_step" in scripts["rollback.ps1"]
+    for script in scripts.values():
+        changes = [line for line in script.splitlines() if "Set-ADObject" in line]
+        assert changes and all(line.startswith("#") and "-WhatIf" in line for line in changes)
+
+
+def test_computers_with_one_name_are_looked_up_by_sid():
+    computers = [
+        _obj(f"{DOM}-{rid}", "PC.A.TEST",
+             LocalGroups=[{"ObjectIdentifier": f"{DOM}-{rid}-544", **_results(*_ref(user))}])
+        for rid, user in ((2001, ALICE), (2002, BOB))
+    ]  # fmt: skip
+    text = _scripts({"c.json": _doc("computers", *computers)}, "AdminTo")["remediate.ps1"]
+    assert f"$dstSid = '{DOM}-2001'" in text and f"$dstSid = '{DOM}-2002'" in text
+    assert "-ComputerName $dst " not in text
+
+
+def test_many_rights_on_one_link_load_quickly():
+    dcs = [_obj(f"{DOM}-{10000 + i}", f"DC{i}", IsDC=True, Aces=[_ace(ALICE, "GenericAll")])
+           for i in range(20_000)]  # fmt: skip
+    raw = _doc("computers", *dcs)
+    started = time.perf_counter()
+    g = _load({"c.json": raw})
+    assert time.perf_counter() - started < 5  # a list scan per right took 10 s
+    assert len(g.edges[ALICE, T]["grants"]) == 20_000
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_app_reports_an_unpaired_surrogate(lang):
+    at = _run(lang, "file")
+    raw = _doc("users", _obj(ALICE, "a\udfff"))
     at.file_uploader(key="bh_json_uploader").upload("u.json", raw, "application/json").run()
     assert not at.exception and [e.value for e in at.error] == [t(lang, "bh_parse_err")]

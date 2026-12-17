@@ -163,6 +163,9 @@ def test_powershell_parser_sees_no_injected_commands(shell, tmp_path):
     sids = {"src_sid": "S-1-5-21-1-2-3-1101", "dst_sid": "S-1-5-21-1-2-3-1200"}
     for p_idx, payload in enumerate(REJECTED_PAYLOADS):
         grants = [{"relation": r, "src": payload, "dst": payload, **sids} for r in RELATIONS]
+        # A BUILTIN destination with a domain prefix adds the $server lines
+        builtin = {**sids, "dst_sid": "EXAMPLE.TEST-S-1-5-32-549"}
+        grants += [{**grant, **builtin} for grant in grants]
         graph = nx.DiGraph([("a", "b", {"grants": grants})])
         for name, text in generate_remediation_scripts(_plan("a", "b"), graph=graph).items():
             file_name = f"grant{p_idx}_{name}"

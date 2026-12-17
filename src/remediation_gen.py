@@ -20,7 +20,7 @@ _SINGLE_QUOTES = re.compile("(['\u2018\u2019\u201a\u201b])")
 # Control, invisible/bidi, surrogate, and line/paragraph separator characters
 _UNSAFE_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 # A SID, possibly prefixed with the domain name as SharpHound does for well-known principals
-_SID = re.compile(r"(?:[A-Z0-9._-]*?-)?(S-1(?:-\d+)+)", re.IGNORECASE)
+_SID = re.compile(r"(?:([A-Z0-9._-]*?)-)?(S-1(?:-\d+)+)", re.IGNORECASE)
 _ACL_RELATIONS = {
     "GenericAll", "GenericWrite", "WriteDACL", "WriteOwner", "DCSync", "AllExtendedRights",
     "AddMember", "AddSelf", "ForceChangePassword", "AddKeyCredentialLink", "WriteSPN",
@@ -65,15 +65,57 @@ def _step_header(title: str, color: str, step: int, src: str, dst: str, relation
     ]
 
 
-def _use_sids(relation: str, sids: tuple[str, str] | None) -> list[str]:
-    """Point the commands at SIDs. A computer keeps its DNS name for Invoke-Command."""
+def _sids(relation: str, grant: dict) -> tuple[str, str, str | None] | None:
+    """(source SID, destination SID, domain to ask). None if AD cannot be asked reliably."""
+    found = [_SID.fullmatch(grant[key]) for key in ("src_sid", "dst_sid")]
+    if not all(found):
+        return None
+    server = None
+    if relation not in _LOCAL_GROUPS:
+        # BUILTIN SIDs are the same in every domain: only the prefix tells them apart
+        domains = {m[1] or None for m in found if m[2].upper().startswith("S-1-5-32-")}
+        if None in domains or len(domains) > 1:
+            return None
+        server = next(iter(domains), None)
+    return found[0][2], found[1][2], server
+
+
+def _use_sids(relation: str, sids: tuple[str, str, str | None] | None) -> list[str]:
+    """Point the commands at SIDs. A computer's DNS name is looked up, names are not unique."""
     if sids is None or relation not in _BY_SID:
         return []
-    lines = [f"$src = {_ps_literal(sids[0])}"]
-    if relation not in {"AdminTo", "CanRDP"}:
-        lines.append(f"$dst = {_ps_literal(sids[1])}")
-    lines.append("Write-Host ('  AD identifiers: {0} -> {1}' -f $src, $dst)")
+    src, dst, server = sids
+    lines = [f"$src = {_ps_literal(src)}"]
+    if relation in _LOCAL_GROUPS:
+        lines.append(f"$dstSid = {_ps_literal(dst)}")
+        lines.append("Write-Host ('  AD identifiers: {0} -> {1}' -f $src, $dstSid)")
+    else:
+        lines.append(f"$dst = {_ps_literal(dst)}")
+        if server:
+            lines.append(f"$server = {_ps_literal(server)}")
+        lines.append("Write-Host ('  AD identifiers: {0} -> {1}' -f $src, $dst)")
     return lines
+
+
+def _on_server(sids: tuple[str, str, str | None] | None) -> str:
+    return " -Server $server" if sids and sids[2] else ""
+
+
+def _membership(command: str, sids: tuple[str, str, str | None] | None) -> list[str]:
+    """A group membership cmdlet. It stays commented if the upload chose the server to contact.
+
+    Even with -WhatIf the cmdlet looks its objects up, signing in to that server as the admin.
+    """
+    if not _on_server(sids):
+        return [command]
+    return [
+        f"# {command.replace(' -Confirm', ' -Server $server -Confirm')}",
+        "Write-Host ('  [CHECK DOMAIN] {0} comes from the upload. Run the commented command only if it is your domain.' -f $server) -ForegroundColor Yellow",
+    ]
+
+
+def _computer(sids: tuple[str, str, str | None] | None) -> str:
+    return "(Get-ADComputer -Identity $dstSid).DNSHostName" if sids else "$dst"
 
 
 def _skipped_block(title: str, step: int, edge_label: str) -> list[str]:
@@ -92,7 +134,7 @@ def _notice(text: str) -> str:
 
 
 def _remediate_block(
-    step: str, src: str, dst: str, relation: str, cost: float, sids: tuple[str, str] | None = None
+    step: str, src: str, dst: str, relation: str, cost: float, sids: tuple[str, str, str | None] | None = None
 ) -> list[str]:
     lines = [
         f"# --- Step {step}: Sever edge (cost={cost}) ---",
@@ -104,8 +146,8 @@ def _remediate_block(
         member = "$_.SID.Value" if sids else "$_.SamAccountName"
         lines.extend(
             [
-                f"# Pre-change check: Get-ADGroupMember -Identity $dst | Where-Object {{ {member} -eq $src }}",
-                "Remove-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf",
+                f"# Pre-change check: Get-ADGroupMember -Identity $dst{_on_server(sids)} | Where-Object {{ {member} -eq $src }}",
+                *_membership("Remove-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf", sids),
                 "# Remove -WhatIf above after change-window approval to apply.",
             ]
         )
@@ -117,7 +159,7 @@ def _remediate_block(
         lines.extend(
             [
                 "# ACL / Replication Privilege Review:",
-                f"# 1) Inspect ACL: $dn = (Get-ADObject -Filter '{match} -eq $dst').DistinguishedName; (Get-Acl \"AD:$dn\").Access | Where-Object {{ {trustee} }}",
+                f"# 1) Inspect ACL: $dn = (Get-ADObject -Filter '{match} -eq $dst'{_on_server(sids)}).DistinguishedName; (Get-Acl \"AD:$dn\").Access | Where-Object {{ {trustee} }}",
                 f"# 2) Backup ACL before modifying: (Get-Acl \"AD:$dn\") | Export-Clixml '.\\backup_step{step}.xml'",
                 "# 3) Remove ACE via ADUC / dsacls / Set-Acl after owner sign-off (dry-run placeholder):",
                 _notice("[MANUAL ACL REVIEW REQUIRED] Revoke {0} for {1} on {2}"),
@@ -128,7 +170,7 @@ def _remediate_block(
         lines.extend(
             [
                 "# Local privilege review on the destination computer:",
-                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Remove-LocalGroupMember -SID '{group_sid}' -Member $using:src -WhatIf }}",
+                f"# Invoke-Command -ComputerName {_computer(sids)} -ScriptBlock {{ Remove-LocalGroupMember -SID '{group_sid}' -Member $using:src -WhatIf }}",
                 _notice(f"[GPO / LOCAL GROUP REVIEW] Remove {{1}} from {group} on {{2}}"),
             ]
         )
@@ -139,15 +181,6 @@ def _remediate_block(
                 _notice("[SESSION HYGIENE] Restrict interactive/delegated logons for {2} on {1}"),
             ]
         )
-    elif relation == "AllowedToDelegate" and sids:
-        lines.extend(
-            [
-                "# Delegation review (the source may be a user or a computer):",
-                "# Get-ADObject -Filter 'objectSid -eq $src' -Properties msDS-AllowedToDelegateTo",
-                "# Get-ADObject -Filter 'objectSid -eq $src' | Set-ADObject -Clear 'msDS-AllowedToDelegateTo' -WhatIf",
-                _notice("[DELEGATION REVIEW] Audit and scope delegation from {1} to {2}"),
-            ]
-        )
     elif relation == "PrimaryGroup":
         lines.extend(
             [
@@ -156,11 +189,20 @@ def _remediate_block(
             ]
         )
     elif relation == "AllowedToDelegate":
+        if sids:  # the source may be a user or a computer
+            read = "Get-ADObject -Filter 'objectSid -eq $src'"
+            target, write = "Get-ADComputer -Identity $dst", "Set-ADObject"
+        else:
+            read = "Get-ADComputer -Identity $src"
+            target, write = "Get-ADComputer -Identity $dst", "Set-ADComputer"
         lines.extend(
             [
-                "# Constrained / Unconstrained Delegation review:",
-                "# Get-ADComputer -Identity $src -Properties msDS-AllowedToDelegateTo",
-                "# Set-ADComputer -Identity $src -Clear 'msDS-AllowedToDelegateTo' -WhatIf",
+                "# Delegation review: remove only the SPNs of this target, after saving the current list.",
+                f"# $account = {read} -Properties 'msDS-AllowedToDelegateTo'",
+                f"# $account.'msDS-AllowedToDelegateTo' | Set-Content -Encoding UTF8 '.\\backup_delegation_step{step}.txt'",
+                f"# $computer = {target}",
+                "# $spns = [string[]]($account.'msDS-AllowedToDelegateTo' | Where-Object { ($_ -split '[/:]')[1] -in @($computer.DNSHostName, $computer.Name) })",
+                f"# if ($spns) {{ $account | {write} -Remove @{{ 'msDS-AllowedToDelegateTo' = $spns }} -WhatIf }}",
                 _notice("[DELEGATION REVIEW] Audit and scope delegation from {1} to {2}"),
             ]
         )
@@ -172,7 +214,7 @@ def _remediate_block(
 
 
 def _rollback_block(
-    step: str, src: str, dst: str, relation: str, sids: tuple[str, str] | None = None
+    step: str, src: str, dst: str, relation: str, sids: tuple[str, str, str | None] | None = None
 ) -> list[str]:
     lines = [
         f"# --- Rollback Step {step}: Restore edge ---",
@@ -183,7 +225,7 @@ def _rollback_block(
     if relation == "MemberOf":
         lines.extend(
             [
-                "Add-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf",
+                *_membership("Add-ADGroupMember -Identity $dst -Members $src -Confirm:$false -WhatIf", sids),
                 "# Remove -WhatIf above only if rollback is authorized.",
             ]
         )
@@ -192,7 +234,7 @@ def _rollback_block(
         lines.extend(
             [
                 "# Restore backed-up ACL from Export-Clixml snapshot:",
-                f"# $dn = (Get-ADObject -Filter '{match} -eq $dst').DistinguishedName; $acl = Import-Clixml '.\\backup_step{step}.xml'; Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
+                f"# $dn = (Get-ADObject -Filter '{match} -eq $dst'{_on_server(sids)}).DistinguishedName; $acl = Import-Clixml '.\\backup_step{step}.xml'; Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
                 _notice("[MANUAL ACL ROLLBACK] Restore ACL backup for {2} ({1})"),
             ]
         )
@@ -200,8 +242,18 @@ def _rollback_block(
         group, group_sid = _LOCAL_GROUPS[relation]
         lines.extend(
             [
-                f"# Invoke-Command -ComputerName $dst -ScriptBlock {{ Add-LocalGroupMember -SID '{group_sid}' -Member $using:src -WhatIf }}",
+                f"# Invoke-Command -ComputerName {_computer(sids)} -ScriptBlock {{ Add-LocalGroupMember -SID '{group_sid}' -Member $using:src -WhatIf }}",
                 _notice(f"[GPO / LOCAL GROUP ROLLBACK] Re-add {{1}} to {group} on {{2}}"),
+            ]
+        )
+    elif relation == "AllowedToDelegate":
+        read = "Get-ADObject -Filter 'objectSid -eq $src'" if sids else "Get-ADComputer -Identity $src"
+        write = "Set-ADObject" if sids else "Set-ADComputer"
+        lines.extend(
+            [
+                "# Restore the saved delegation list:",
+                f"# {read} | {write} -Replace @{{ 'msDS-AllowedToDelegateTo' = [string[]](Get-Content -Encoding UTF8 '.\\backup_delegation_step{step}.txt') }} -WhatIf",
+                _notice("[MANUAL ROLLBACK] Restore delegation from {1} to {2}"),
             ]
         )
     else:
@@ -290,8 +342,7 @@ def generate_remediation_scripts(
         for index, grant in enumerate(grants, start=1):
             number = f"{step}.{index}" if len(grants) > 1 else str(step)
             names, right = (grant["src"], grant["dst"]), grant["relation"]
-            found = [_SID.fullmatch(grant[key]) for key in ("src_sid", "dst_sid")]
-            sids = (found[0][1], found[1][1]) if all(found) else None
+            sids = _sids(right, grant)
             if sids is None and right in _BY_SID:
                 remediate_lines.extend(_skipped_block("Step", number, label))
                 rollback_blocks.append(_skipped_block("Rollback", number, label))
