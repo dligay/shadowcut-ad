@@ -1,6 +1,6 @@
 """Budgeted attack-path interdiction heuristics, exact MILP solver, and structural node features for BloodHound-style AD graphs."""
 
-from collections import Counter
+from collections import Counter, deque
 import networkx as nx
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -35,9 +35,13 @@ def build_sample_ad_graph() -> nx.DiGraph:
 
 
 class AttackPaths(list):
-    """Node paths. `truncated` means a limit stopped the search, so paths may be missing."""
+    """
+    Attack paths. `truncated`: some may be missing. `capped`: the path count or search budget
+    ran out, as opposed to paths being longer than the length limit.
+    """
 
     truncated = False
+    capped = False
 
 
 def get_all_simple_paths_to_target(
@@ -47,47 +51,126 @@ def get_all_simple_paths_to_target(
     cutoff: int | None = None,
     max_paths: int | None = None,
 ) -> AttackPaths:
-    """Depth-first enumeration in the order of nx.all_simple_paths, within the limits above."""
+    """
+    Simple paths within the limits above, in the order of nx.all_simple_paths.
+
+    If the search budget or MAX_PATHS runs out, shortest paths come first instead.
+    """
     found = AttackPaths()
     if target not in g:
         return found
     cutoff = MAX_PATH_LENGTH if cutoff is None else min(cutoff, MAX_PATH_LENGTH)
-    max_paths = MAX_PATHS if max_paths is None else max_paths
+    limit = MAX_PATHS if max_paths is None else max_paths
     # Distance to the target: never enter a node from which it cannot be reached in time
     distance = nx.single_source_shortest_path_length(g.reverse(copy=False), target)
-    steps_left = MAX_SEARCH_STEPS
+    sources = [
+        node
+        for node in dict.fromkeys(g.nodes() if sources is None else sources)
+        if node != target and node in distance
+    ]
+    steps_left = confirm_left = MAX_SEARCH_STEPS
+    too_long = out_of_budget = False
 
-    for source in dict.fromkeys(g.nodes() if sources is None else sources):
-        if source == target or source not in distance:
-            continue
-        if distance[source] > cutoff:
-            found.truncated = True
-            continue
-        path = {source: None}  # an ordered set
-        stack = [iter(g[source])]
-        while stack:
-            child = next(stack[-1], None)
-            if child is None:
-                stack.pop()
-                path.popitem()
+    def search() -> None:
+        nonlocal steps_left, confirm_left, too_long, out_of_budget
+        for source in sources:
+            if distance[source] > cutoff:
+                too_long = True
                 continue
-            if steps_left <= 0:
-                found.truncated = True
-                return found
-            steps_left -= 1
-            if child in path or child not in distance:
-                continue
-            if len(path) + distance[child] > cutoff:
-                found.truncated = True
-            elif child == target:
-                if len(found) >= max_paths:
-                    found.truncated = True
-                    return found
-                found.append([*path, child])
-            else:
-                path[child] = None
-                stack.append(iter(g[child]))
+            path = {source: None}  # an ordered set
+            stack = [iter(g[source])]
+            while stack:
+                child = next(stack[-1], None)
+                if child is None:
+                    stack.pop()
+                    path.popitem()
+                    continue
+                if steps_left <= 0:
+                    out_of_budget = found.capped = True
+                    return
+                steps_left -= 1
+                if child in path or child not in distance:
+                    continue
+                if len(path) + distance[child] > cutoff:
+                    # Something is missed only if the target is reachable without this path
+                    if not too_long:
+                        too_long, confirm_left = _reaches(g, child, target, path, confirm_left)
+                elif child == target:
+                    if len(found) >= limit:
+                        found.capped = True
+                        return
+                    found.append([*path, child])
+                else:
+                    path[child] = None
+                    stack.append(iter(g[child]))
+
+    search()
+    # A caller's own max_paths asks for the first paths of the search, so keep those
+    if out_of_budget or (found.capped and max_paths is None):
+        short = _shortest_paths(g, target, sources, distance, cutoff, limit)
+        seen = {tuple(path) for path in short}
+        short += [path for path in found if tuple(path) not in seen]
+        found[:] = short[:limit]
+    found.truncated = found.capped or too_long
     return found
+
+
+def _reaches(
+    g: nx.DiGraph, start: str, target: str, blocked: dict, budget: int
+) -> tuple[bool, int]:
+    """Whether `target` is reachable from `start` avoiding `blocked`; True if the budget ends."""
+    queue, seen = [start], {start}
+    for node in queue:
+        for child in g[node]:
+            if budget <= 0 or child == target:
+                return True, budget
+            budget -= 1
+            if child not in seen and child not in blocked:
+                seen.add(child)
+                queue.append(child)
+    return False, budget
+
+
+def _shortest_paths(
+    g: nx.DiGraph, target: str, sources: list[str], distance: dict, cutoff: int, limit: int
+) -> list[list[str]]:
+    """Best-first search, so that direct paths are found before the budget goes on deep ones."""
+    # Partial paths, bucketed by the shortest full length they can still have
+    buckets = [deque() for _ in range(cutoff + 1)]
+    for source in sources:
+        if distance[source] <= cutoff:
+            buckets[distance[source]].append((source,))
+    found: list[list[str]] = []
+    steps_left = MAX_SEARCH_STEPS
+    for bucket in buckets:
+        while bucket:
+            path = bucket.popleft()
+            for child in g[path[-1]]:
+                if steps_left <= 0:
+                    return found
+                steps_left -= 1
+                if child in path or child not in distance:
+                    continue
+                length = len(path) + distance[child]
+                if length > cutoff:
+                    continue
+                if child != target:
+                    buckets[length].append((*path, child))
+                elif len(found) < limit:
+                    found.append([*path, child])
+                else:
+                    return found
+    return found
+
+
+def _without(paths: list[list[str]], edge: tuple[str, str]) -> list[list[str]]:
+    """
+    The paths that survive cutting `edge`.
+
+    Strategies filter one initial set instead of searching again: a new search on a truncated
+    graph could turn up other paths and make the number of open paths go up.
+    """
+    return [path for path in paths if edge not in zip(path, path[1:])]
 
 
 find_attack_paths = get_all_simple_paths_to_target
@@ -102,8 +185,9 @@ def find_best_edges_to_cut(
     work_graph = g.copy()
     recommendations = []
 
+    paths = get_all_simple_paths_to_target(g, target, sources=sources)
+
     for step in range(1, steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -132,9 +216,8 @@ def find_best_edges_to_cut(
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(
-            get_all_simple_paths_to_target(work_graph, target, sources=sources)
-        )
+        paths = _without(paths, best_edge)
+        remaining_paths = len(paths)
         recommendations.append(
             {
                 "step": step,
@@ -160,8 +243,9 @@ def find_edges_greedy_unweighted(
     work_graph = g.copy()
     steps_log = []
 
+    paths = get_all_simple_paths_to_target(g, target, sources=sources)
+
     for step in range(1, max_steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -174,9 +258,8 @@ def find_edges_greedy_unweighted(
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(
-            get_all_simple_paths_to_target(work_graph, target, sources=sources)
-        )
+        paths = _without(paths, best_edge)
+        remaining_paths = len(paths)
         steps_log.append(
             {
                 "step": step,
@@ -200,8 +283,9 @@ def find_edges_cheapest_first(
     work_graph = g.copy()
     steps_log = []
 
+    paths = get_all_simple_paths_to_target(g, target, sources=sources)
+
     for step in range(1, max_steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -220,9 +304,8 @@ def find_edges_cheapest_first(
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(
-            get_all_simple_paths_to_target(work_graph, target, sources=sources)
-        )
+        paths = _without(paths, best_edge)
+        remaining_paths = len(paths)
         steps_log.append(
             {
                 "step": step,
@@ -248,8 +331,9 @@ def find_best_edges_within_budget(
     steps_log = []
     spent = 0.0
 
+    paths = get_all_simple_paths_to_target(g, target, sources=sources)
+
     for step in range(1, max_steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
         if not paths:
             break
 
@@ -275,9 +359,8 @@ def find_best_edges_within_budget(
         spent = round(spent + cost, 2)
         work_graph.remove_edge(*best_edge)
 
-        remaining_paths = len(
-            get_all_simple_paths_to_target(work_graph, target, sources=sources)
-        )
+        paths = _without(paths, best_edge)
+        remaining_paths = len(paths)
         steps_log.append(
             {
                 "step": step,
@@ -365,7 +448,11 @@ def _collect_simple_paths(
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
 ) -> list[list[tuple[str, str]]]:
-    """Enumerate directed simple edge-paths of up to max_steps edges (None: MAX_PATH_LENGTH)."""
+    """
+    Enumerate directed simple edge-paths of up to max_steps edges (None: MAX_PATH_LENGTH).
+
+    `truncated` is set when a limit dropped paths; a shorter max_steps is the caller's own scope.
+    """
     node_paths = get_all_simple_paths_to_target(
         G,
         target,
@@ -373,7 +460,11 @@ def _collect_simple_paths(
         cutoff=max_steps,
         max_paths=max_paths,
     )
-    return [list(zip(path, path[1:])) for path in node_paths]
+    paths = AttackPaths(list(zip(path, path[1:])) for path in node_paths)
+    paths.truncated = node_paths.capped or (
+        node_paths.truncated and (max_steps is None or max_steps >= MAX_PATH_LENGTH)
+    )
+    return paths
 
 
 def find_optimal_milp_cuts(
@@ -409,6 +500,7 @@ def find_optimal_milp_cuts(
             "total_cost": 0.0,
             "budget": max_budget,
             "solver_status": "trivial",
+            "truncated": paths.truncated,
         }
 
     candidate_edges: list[tuple[str, str]] = []
@@ -436,6 +528,7 @@ def find_optimal_milp_cuts(
             "total_cost": 0.0,
             "budget": max_budget,
             "solver_status": "no_cuttable_edges",
+            "truncated": paths.truncated,
         }
 
     edge_costs = np.array(
@@ -510,6 +603,7 @@ def find_optimal_milp_cuts(
         "total_cost": round(float(total_cost), 4),
         "budget": max_budget,
         "solver_status": getattr(res, "message", str(res.status)),
+        "truncated": paths.truncated,  # the optimum covers only part of the paths
     }
 
 

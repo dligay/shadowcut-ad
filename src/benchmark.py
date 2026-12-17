@@ -135,6 +135,7 @@ def run_benchmark(
             "efficiency": [],
             "runtime_ms": [],
             "optimality_gap_pct": [],
+            "truncated": [],
         }
         for name in strategies
     }
@@ -155,9 +156,12 @@ def run_benchmark(
                 g, target="DOMAIN_ADMINS", max_steps=horizon, sources=sources
             )
             init_count = len(bounded_paths)
+            truncated = bounded_paths.truncated
         else:
             bounded_paths = []
-            init_count = len(get_all_simple_paths_to_target(g, "DOMAIN_ADMINS", sources=sources))
+            initial = get_all_simple_paths_to_target(g, "DOMAIN_ADMINS", sources=sources)
+            init_count = len(initial)
+            truncated = initial.truncated
 
         ref_plan = find_best_edges_to_cut(g, target="DOMAIN_ADMINS", steps=steps, sources=sources)
         ref_budget = round(sum(item["cost"] for item in ref_plan), 4)
@@ -207,9 +211,13 @@ def run_benchmark(
                 "runtime_ms": elapsed_ms,
             }
 
-        exact_cut = seed_removed.get("Exact MILP (Optimum)") if include_exact else None
+        # An "optimum" over part of the paths is no optimum, so such seeds get no gap
+        exact_cut = None
+        if include_exact and not truncated:
+            exact_cut = seed_removed.get("Exact MILP (Optimum)")
 
         for name, m in seed_metrics.items():
+            agg[name]["truncated"].append(truncated)
             for key, val in m.items():
                 agg[name][key].append(val)
             if exact_cut is not None:
@@ -245,10 +253,12 @@ def run_benchmark(
             "std_removed_per_cost": round(s_eff, 3),
             "avg_runtime_ms": round(m_rt, 2),
             "std_runtime_ms": round(s_rt, 2),
+            "truncated": any(data["truncated"]),
         }
         if include_exact:
-            row["avg_optimality_gap_pct"] = round(m_gap, 2)
-            row["std_optimality_gap_pct"] = round(s_gap, 2)
+            has_gap = bool(data["optimality_gap_pct"]) and not any(data["truncated"])
+            row["avg_optimality_gap_pct"] = round(m_gap, 2) if has_gap else None
+            row["std_optimality_gap_pct"] = round(s_gap, 2) if has_gap else None
         summary.append(row)
 
     return summary
@@ -298,6 +308,8 @@ def main(argv: list[str] | None = None) -> int:
             f"Graph size (mean): {rows[0]['avg_nodes']} nodes, {rows[0]['avg_edges']} edges, "
             f"{rows[0]['avg_initial_paths']} ± {rows[0]['std_initial_paths']} initial paths"
         )
+    if any(r["truncated"] for r in rows):
+        print("Incomplete: some graphs hit the path limits, percentages cover only part of the paths.")
     has_gap = any("avg_optimality_gap_pct" in r for r in rows)
     if has_gap:
         print(
@@ -305,13 +317,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         print("|---|---:|---:|---:|---:|---:|---:|")
         for r in rows:
+            gap = "n/a"
+            if r["avg_optimality_gap_pct"] is not None:
+                gap = f"{r['avg_optimality_gap_pct']} ± {r['std_optimality_gap_pct']}"
             print(
                 f"| {r['strategy']} "
                 f"| {r['path_reduction_pct']} ± {r['std_reduction_pct']} "
                 f"| {r['avg_remaining_paths']} ± {r['std_remaining_paths']} "
                 f"| {r['avg_total_cost']} ± {r['std_total_cost']} "
                 f"| {r['removed_per_cost']} ± {r['std_removed_per_cost']} "
-                f"| {r.get('avg_optimality_gap_pct', 0.0)} ± {r.get('std_optimality_gap_pct', 0.0)} "
+                f"| {gap} "
                 f"| {r['avg_runtime_ms']} ± {r['std_runtime_ms']} |"
             )
     else:

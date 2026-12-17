@@ -3,7 +3,7 @@
 from collections import Counter
 import networkx as nx
 
-from src.hardener import get_all_simple_paths_to_target
+from src.hardener import _without, get_all_simple_paths_to_target
 
 try:
     from sklearn.ensemble import RandomForestRegressor
@@ -165,8 +165,9 @@ def find_edges_ml_ranked(
     work_graph = g.copy()
     plan = []
 
+    paths = get_all_simple_paths_to_target(g, target, sources=sources)
+
     for step in range(1, steps + 1):
-        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
 
         if not paths:
             break
@@ -190,7 +191,8 @@ def find_edges_ml_ranked(
 
         work_graph.remove_edge(*best_edge)
 
-        rem_paths = len(get_all_simple_paths_to_target(work_graph, target, sources=sources))
+        paths = _without(paths, best_edge)
+        rem_paths = len(paths)
 
         plan.append(
             {
