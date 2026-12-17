@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import networkx as nx
 
+from src import hardener
 from src.benchmark import compute_optimality_gap_pct
 from src.hardener import (
     find_best_edges_to_cut,
@@ -36,6 +37,8 @@ class Analysis:
     milp_plan: dict | None
     milp_steps: list[dict]
     choke_points: list[dict]
+    truncated: bool = False  # path limits were hit: every count and share is partial
+    milp_failed: bool = False  # the exact solver ran but did not reach an optimum
 
     @property
     def initial_count(self) -> int:
@@ -109,6 +112,12 @@ class Analysis:
             "owned_sources": self.sources,
             "max_cuts": self.max_cuts,
             "max_budget": self.max_budget,
+            "truncated": self.truncated,
+            "path_limits": {
+                "max_paths": hardener.MAX_PATHS,
+                "max_path_length": hardener.MAX_PATH_LENGTH,
+                "max_search_steps": hardener.MAX_SEARCH_STEPS,
+            },
             "initial_paths": self.initial_count,
             "remaining_paths": left,
             "total_cost": cost,
@@ -201,8 +210,9 @@ def analyze(
             graph, target=target, max_budget=max_budget, max_steps=max_cuts, sources=scope
         )
 
-    milp = None
-    if len(paths) <= MAX_EXACT_PATHS:
+    milp, milp_failed = None, False
+    # An "optimum" over a partial path set would be misleading
+    if not paths.truncated and len(paths) <= MAX_EXACT_PATHS:
         milp = find_optimal_milp_cuts(
             graph,
             target=target,
@@ -212,6 +222,8 @@ def analyze(
             max_paths=MAX_EXACT_PATHS,
             max_cuts=max_cuts,
         )
+        if not milp["optimal"]:
+            milp, milp_failed = None, True
 
     hits = find_edges_greedy_unweighted(graph, target=target, max_steps=max_cuts, sources=scope)
     cheapest = find_edges_cheapest_first(graph, target=target, max_steps=max_cuts, sources=scope)
@@ -230,4 +242,6 @@ def analyze(
         milp_plan=milp,
         milp_steps=_steps_from_cuts(graph, paths, milp["cut_edges"]) if milp else [],
         choke_points=find_choke_points(graph, target=target, sources=scope),
+        truncated=paths.truncated,
+        milp_failed=milp_failed,
     )

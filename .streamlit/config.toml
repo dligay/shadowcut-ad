@@ -3,6 +3,8 @@
 [server]
 # Attack-graph data must not be reachable from the LAN
 address = "127.0.0.1"
+# MB per file; the sidebar also limits the total of one upload
+maxUploadSize = 20
 
 [browser]
 gatherUsageStats = false

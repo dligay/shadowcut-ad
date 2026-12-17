@@ -1,4 +1,5 @@
 import json
+import math
 from typing import Any
 import networkx as nx
 
@@ -14,7 +15,32 @@ DEFAULT_RELATION_COST: dict[str, float] = {
     "GenericAll": 3.5,
     "AllowedToDelegate": 4.0,
     "DCSync": 5.0,
+    "PrimaryGroup": 5.0,
+    "GenericWrite": 3.0,
+    "WriteOwner": 3.0,
+    "Owns": 3.0,
+    "AllExtendedRights": 3.0,
+    "AllowedToAct": 3.0,
+    "DumpSMSAPassword": 3.0,
+    "HasSIDHistory": 3.5,
+    "CoerceToTGT": 4.0,
+    "CanPSRemote": 2.0,
+    "ExecuteDCOM": 2.0,
 }
+
+
+MAX_EDGE_COST = 1e6
+
+
+def _edge_cost(value: Any) -> float:
+    """A cost from outside must be a finite number: the strategies and the solver divide and sum it."""
+    try:
+        cost = float(value)
+    except (TypeError, ValueError, OverflowError):
+        cost = math.nan
+    if not 0 < cost <= MAX_EDGE_COST:  # also rejects NaN and Infinity
+        raise ValueError(f"edge cost must be above 0 and at most {MAX_EDGE_COST:g}")
+    return cost
 
 
 def _extract_name(item: dict[str, Any], fallback: str) -> str:
@@ -79,7 +105,7 @@ def load_bloodhound_json(
             node_id = _normalize_target_name(node_id, target_label)
             g.add_node(
                 node_id,
-                role=node.get("role", "entity"),
+                role=str(node.get("role", "entity")),
                 owned=_extract_owned(node) if node_id != target_label else False,
             )
 
@@ -87,7 +113,7 @@ def load_bloodhound_json(
             src = _normalize_target_name(str(edge["source"]), target_label)
             dst = _normalize_target_name(str(edge["target"]), target_label)
             rel = str(edge.get("relation") or edge.get("kind") or "GenericAll")
-            cost = float(edge.get("cost", costs.get(rel, 2.5)))
+            cost = _edge_cost(edge.get("cost", costs.get(rel, 2.5)))
             if src != dst:
                 g.add_edge(src, dst, relation=rel, cost=cost)
         return g
@@ -127,7 +153,7 @@ def load_bloodhound_json(
                     or "unknown_principal"
                 )
                 principal_name = _normalize_target_name(principal_name, target_label)
-                cost = float(costs.get(rel, 2.5))
+                cost = _edge_cost(costs.get(rel, 2.5))
                 if principal_name != node_name:
                     g.add_edge(principal_name, node_name, relation=rel, cost=cost)
 
@@ -137,7 +163,7 @@ def load_bloodhound_json(
                     continue
                 member_name = _extract_name(member, "member")
                 member_name = _normalize_target_name(member_name, target_label)
-                cost = float(costs.get("MemberOf", 1.2))
+                cost = _edge_cost(costs.get("MemberOf", 1.2))
                 if member_name != node_name:
                     g.add_edge(member_name, node_name, relation="MemberOf", cost=cost)
 
@@ -157,7 +183,7 @@ def load_bloodhound_json(
                     )
                     if user_name:
                         user_name = _normalize_target_name(user_name, target_label)
-                        cost = float(costs.get("HasSession", 2.5))
+                        cost = _edge_cost(costs.get("HasSession", 2.5))
                         if node_name != user_name:
                             g.add_edge(
                                 node_name, user_name, relation="HasSession", cost=cost
@@ -170,6 +196,8 @@ def parse_uploaded_json_bytes(raw_bytes: bytes) -> dict[str, Any]:
     """Безопасно парсит сырые байты загруженного JSON-файла."""
     decoded = raw_bytes.decode("utf-8-sig")
     parsed = json.loads(decoded)
+    # JSON may escape an unpaired surrogate, which no later UTF-8 output can encode
+    json.dumps(parsed, ensure_ascii=False).encode("utf-8")
     if not isinstance(parsed, dict):
         raise ValueError("Корневой элемент JSON должен быть объектом ({...}).")
     return parsed

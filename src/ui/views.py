@@ -11,7 +11,7 @@ import networkx as nx
 import pandas as pd
 import streamlit as st
 
-from src import service
+from src import hardener, service
 from src.benchmark import run_benchmark
 from src.hardener import compute_node_risk_features
 from src.i18n import t
@@ -32,11 +32,24 @@ BENCHMARK_STRATEGIES = {
 }
 
 
+def _csv_safe(rows: list[dict]) -> list[dict]:
+    """A spreadsheet runs a text cell starting with these as a formula; a quote makes it text."""
+    return [
+        {
+            key: f"'{value}"
+            if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r"))
+            else value
+            for key, value in row.items()
+        }
+        for row in rows
+    ]
+
+
 def _table(rows: list[dict], columns: list[str], lang: str, config: dict | None = None) -> None:
     """Show only the listed columns, with translated headers."""
     labels = {name: t(lang, f"col_{name}") for name in columns}
     st.dataframe(
-        pd.DataFrame(rows, columns=columns).rename(columns=labels),
+        pd.DataFrame(_csv_safe(rows), columns=columns).rename(columns=labels),
         width="stretch",
         hide_index=True,
         column_config={labels[name]: cfg for name, cfg in (config or {}).items()},
@@ -60,7 +73,9 @@ def render_header(settings: Settings, lang: str) -> None:
 
 
 def render_no_data(settings: Settings, lang: str) -> None:
-    if settings.data.error is None:
+    if settings.data.limit_error:
+        st.error(settings.data.limit_error)
+    elif settings.data.error is None:
         st.info(t(lang, "bh_invite"))
     else:
         st.error(t(lang, "bh_parse_err"))
@@ -68,9 +83,11 @@ def render_no_data(settings: Settings, lang: str) -> None:
 
 
 def render_kpis(analysis: Analysis, lang: str) -> None:
+    if analysis.truncated:
+        st.warning(t(lang, "truncated"))
     paths, left, cuts, cost = st.columns(4)
     paths.metric(t(lang, "kpi_paths"), analysis.initial_count, border=True)
-    with left.container(key="kpi_alert" if analysis.remaining_count else "kpi_clear"):
+    with left.container(key="kpi_alert" if analysis.remaining_count or analysis.truncated else "kpi_clear"):
         st.metric(t(lang, "kpi_remaining"), analysis.remaining_count, border=True)
     cuts.metric(t(lang, "kpi_cuts"), f"{len(analysis.plan)} / {analysis.max_cuts}", border=True)
     budget = "" if analysis.max_budget is None else f" / {analysis.max_budget:g}"
@@ -96,8 +113,7 @@ def render_threats(analysis: Analysis, lang: str) -> None:
         fig.savefig(buf, format="png", facecolor=fig.get_facecolor(), dpi=150)
         st.image(buf, width="stretch")
 
-    plan_col, choke_col = st.columns([3, 2])
-    with plan_col.container(border=True, key="card_plan"):
+    with st.container(border=True, key="card_plan"):
         st.subheader(t(lang, "plan_title"))
         st.caption(t(lang, "plan_caption"))
         _table(
@@ -106,7 +122,7 @@ def render_threats(analysis: Analysis, lang: str) -> None:
             lang,
             {"edge": st.column_config.TextColumn(width="medium")},
         )
-    with choke_col.container(border=True, key="card_choke"):
+    with st.container(border=True, key="card_choke"):
         st.subheader(t(lang, "choke_title"))
         st.caption(t(lang, "choke_caption"))
         _table(
@@ -150,14 +166,16 @@ def _choose_plan(analysis: Analysis, lang: str) -> str:
                 left=report["remaining_paths"],
             )
         )
-        if no_exact:
+        if analysis.milp_failed:
+            st.info(t(lang, "milp_failed"))
+        elif no_exact and not analysis.truncated:
             st.info(
                 t(lang, "milp_off", n=analysis.initial_count, limit=service.MAX_EXACT_PATHS)
             )
     return strategy
 
 
-def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
+def render_remediation(analysis: Analysis, graph, is_demo: bool, lang: str) -> None:
     strategy = _choose_plan(analysis, lang)
     plan = analysis.steps(strategy)
     if not plan:
@@ -166,12 +184,16 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
     if is_demo:
         st.warning(t(lang, "demo_scripts"))
 
-    scripts = generate_remediation_scripts(plan, target=analysis.target)
+    scripts = generate_remediation_scripts(
+        plan, target=analysis.target, truncated=analysis.truncated, graph=graph
+    )
     scripts_col, reports_col = st.columns(2)
     with scripts_col.container(border=True, key="card_scripts"):
         st.subheader(t(lang, "scripts_title"))
         st.caption(t(lang, "scripts_caption"))
-        for name, kind in (("remediate.ps1", "primary"), ("rollback.ps1", "secondary")):
+        # Demo scripts are not the ones to run, so they get no call-to-action button
+        main_kind = "secondary" if is_demo else "primary"
+        for name, kind in (("remediate.ps1", main_kind), ("rollback.ps1", "secondary")):
             st.download_button(
                 t(lang, f"dl_{name.removesuffix('.ps1')}"),
                 data=scripts[name].encode(SCRIPT_ENCODING),
@@ -186,7 +208,13 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
         st.caption(t(lang, "reports_caption"))
         st.download_button(
             t(lang, "dl_csv"),
-            data=pd.DataFrame(plan).to_csv(index=False).encode("utf-8"),
+            data=pd.DataFrame(
+                _csv_safe(
+                    [{**row, "results_truncated": True} for row in plan] if analysis.truncated else plan
+                )
+            )
+            .to_csv(index=False)
+            .encode("utf-8"),
             file_name="shadowcut_plan.csv",
             mime="text/csv",
             key="dl_csv",
@@ -227,12 +255,16 @@ def _paths_left_chart(rows: list[dict], lang: str) -> alt.Chart:
                 alt.Tooltip("left:Q", title=left),
             ],
         )
-        .properties(height=280)
+        .properties(height=280, background="#0D0D0D")
     )
 
 
 def _gap_text(analysis: Analysis, lang: str) -> str:
+    if analysis.truncated:
+        return t(lang, "gap_truncated")
     gap = analysis.optimality_gap_pct
+    if analysis.milp_failed:
+        return t(lang, "milp_failed")
     if gap is None:
         return t(lang, "gap_unknown")
     if gap > 0:
@@ -282,11 +314,21 @@ def render_strategies(analysis: Analysis, graph: nx.DiGraph, lang: str) -> None:
             with st.spinner(t(lang, "bench_running")):
                 st.session_state["benchmark"] = (
                     analysis.max_cuts,
-                    run_benchmark(steps=analysis.max_cuts, include_ml=True, include_exact=True),
+                    run_benchmark(
+                        steps=analysis.max_cuts,
+                        include_ml=True,
+                        include_exact=True,
+                        # The horizon of the analysis itself, or "optimum" means short paths only
+                        max_steps=hardener.MAX_PATH_LENGTH,
+                    ),
                 )
         cuts, bench = st.session_state.get("benchmark", (None, []))
         if cuts == analysis.max_cuts:
             names = BENCHMARK_STRATEGIES
+            if any(r["truncated"] for r in bench):
+                st.warning(t(lang, "gap_truncated"))
+            if any(r["exact_failed"] for r in bench):
+                st.warning(t(lang, "milp_failed"))
             _table(
                 [{**r, "strategy": t(lang, f"strategy_{names[r['strategy']]}")} for r in bench],
                 [

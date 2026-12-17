@@ -27,6 +27,9 @@ analysis = analyze(
     max_budget=settings.max_budget,
 )
 if not analysis.initial_paths:
+    if analysis.truncated:  # nothing found within the limits is not the same as no paths
+        st.warning(t(lang, "truncated"))
+        st.stop()
     st.info(t(lang, "no_paths"))
     st.stop()
 
@@ -37,6 +40,6 @@ threats, remediation, strategies = st.tabs(
 with threats:
     views.render_threats(analysis, lang)
 with remediation:
-    views.render_remediation(analysis, settings.source != "file", lang)
+    views.render_remediation(analysis, settings.data.graph, settings.source != "file", lang)
 with strategies:
     views.render_strategies(analysis, settings.data.graph, lang)
