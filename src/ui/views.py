@@ -60,7 +60,9 @@ def render_header(settings: Settings, lang: str) -> None:
 
 
 def render_no_data(settings: Settings, lang: str) -> None:
-    if settings.data.error is None:
+    if settings.data.limit_error:
+        st.error(settings.data.limit_error)
+    elif settings.data.error is None:
         st.info(t(lang, "bh_invite"))
     else:
         st.error(t(lang, "bh_parse_err"))
@@ -68,9 +70,11 @@ def render_no_data(settings: Settings, lang: str) -> None:
 
 
 def render_kpis(analysis: Analysis, lang: str) -> None:
+    if analysis.truncated:
+        st.warning(t(lang, "truncated"))
     paths, left, cuts, cost = st.columns(4)
     paths.metric(t(lang, "kpi_paths"), analysis.initial_count, border=True)
-    with left.container(key="kpi_alert" if analysis.remaining_count else "kpi_clear"):
+    with left.container(key="kpi_alert" if analysis.remaining_count or analysis.truncated else "kpi_clear"):
         st.metric(t(lang, "kpi_remaining"), analysis.remaining_count, border=True)
     cuts.metric(t(lang, "kpi_cuts"), f"{len(analysis.plan)} / {analysis.max_cuts}", border=True)
     budget = "" if analysis.max_budget is None else f" / {analysis.max_budget:g}"
@@ -150,7 +154,7 @@ def _choose_plan(analysis: Analysis, lang: str) -> str:
                 left=report["remaining_paths"],
             )
         )
-        if no_exact:
+        if no_exact and not analysis.truncated:
             st.info(
                 t(lang, "milp_off", n=analysis.initial_count, limit=service.MAX_EXACT_PATHS)
             )
@@ -166,7 +170,9 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
     if is_demo:
         st.warning(t(lang, "demo_scripts"))
 
-    scripts = generate_remediation_scripts(plan, target=analysis.target)
+    scripts = generate_remediation_scripts(
+        plan, target=analysis.target, truncated=analysis.truncated
+    )
     scripts_col, reports_col = st.columns(2)
     with scripts_col.container(border=True, key="card_scripts"):
         st.subheader(t(lang, "scripts_title"))
@@ -186,7 +192,11 @@ def render_remediation(analysis: Analysis, is_demo: bool, lang: str) -> None:
         st.caption(t(lang, "reports_caption"))
         st.download_button(
             t(lang, "dl_csv"),
-            data=pd.DataFrame(plan).to_csv(index=False).encode("utf-8"),
+            data=pd.DataFrame(
+                [{**row, "results_truncated": True} for row in plan] if analysis.truncated else plan
+            )
+            .to_csv(index=False)
+            .encode("utf-8"),
             file_name="shadowcut_plan.csv",
             mime="text/csv",
             key="dl_csv",
@@ -232,6 +242,8 @@ def _paths_left_chart(rows: list[dict], lang: str) -> alt.Chart:
 
 
 def _gap_text(analysis: Analysis, lang: str) -> str:
+    if analysis.truncated:
+        return t(lang, "gap_truncated")
     gap = analysis.optimality_gap_pct
     if gap is None:
         return t(lang, "gap_unknown")

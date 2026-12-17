@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import networkx as nx
 
+from src import hardener
 from src.benchmark import compute_optimality_gap_pct
 from src.hardener import (
     find_best_edges_to_cut,
@@ -36,6 +37,7 @@ class Analysis:
     milp_plan: dict | None
     milp_steps: list[dict]
     choke_points: list[dict]
+    truncated: bool = False  # path limits were hit: every count and share is partial
 
     @property
     def initial_count(self) -> int:
@@ -109,6 +111,12 @@ class Analysis:
             "owned_sources": self.sources,
             "max_cuts": self.max_cuts,
             "max_budget": self.max_budget,
+            "truncated": self.truncated,
+            "path_limits": {
+                "max_paths": hardener.MAX_PATHS,
+                "max_path_length": hardener.MAX_PATH_LENGTH,
+                "max_search_steps": hardener.MAX_SEARCH_STEPS,
+            },
             "initial_paths": self.initial_count,
             "remaining_paths": left,
             "total_cost": cost,
@@ -202,7 +210,8 @@ def analyze(
         )
 
     milp = None
-    if len(paths) <= MAX_EXACT_PATHS:
+    # An "optimum" over a partial path set would be misleading
+    if not paths.truncated and len(paths) <= MAX_EXACT_PATHS:
         milp = find_optimal_milp_cuts(
             graph,
             target=target,
@@ -230,4 +239,5 @@ def analyze(
         milp_plan=milp,
         milp_steps=_steps_from_cuts(graph, paths, milp["cut_edges"]) if milp else [],
         choke_points=find_choke_points(graph, target=target, sources=scope),
+        truncated=paths.truncated,
     )

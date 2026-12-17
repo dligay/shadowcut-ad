@@ -1,10 +1,16 @@
 """Budgeted attack-path interdiction heuristics, exact MILP solver, and structural node features for BloodHound-style AD graphs."""
 
 from collections import Counter
-from itertools import islice
 import networkx as nx
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
+
+# Bounds of path enumeration, so that large real graphs cannot hang it
+MAX_PATH_LENGTH = 15  # edges
+MAX_PATHS = 5000
+MAX_SEARCH_STEPS = 200_000  # edges examined, which also bounds dead-end exploration
+# Above this node betweenness is estimated from a sample of nodes
+MAX_EXACT_BETWEENNESS_NODES = 1000
 
 
 def build_sample_ad_graph() -> nx.DiGraph:
@@ -28,30 +34,60 @@ def build_sample_ad_graph() -> nx.DiGraph:
     return g
 
 
+class AttackPaths(list):
+    """Node paths. `truncated` means a limit stopped the search, so paths may be missing."""
+
+    truncated = False
+
+
 def get_all_simple_paths_to_target(
     g: nx.DiGraph,
     target: str,
     sources: list[str] | None = None,
-) -> list[list[str]]:
+    cutoff: int | None = None,
+    max_paths: int | None = None,
+) -> AttackPaths:
+    """Depth-first enumeration in the order of nx.all_simple_paths, within the limits above."""
+    found = AttackPaths()
     if target not in g:
-        return []
+        return found
+    cutoff = MAX_PATH_LENGTH if cutoff is None else min(cutoff, MAX_PATH_LENGTH)
+    max_paths = MAX_PATHS if max_paths is None else max_paths
+    # Distance to the target: never enter a node from which it cannot be reached in time
+    distance = nx.single_source_shortest_path_length(g.reverse(copy=False), target)
+    steps_left = MAX_SEARCH_STEPS
 
-    if sources is None:
-        candidate_sources = [node for node in g.nodes() if node != target]
-    else:
-        seen = set()
-        candidate_sources = []
-        for node in sources:
-            if node != target and node in g and node not in seen:
-                seen.add(node)
-                candidate_sources.append(node)
-
-    all_paths = []
-    for node in candidate_sources:
-        for path in nx.all_simple_paths(g, source=node, target=target):
-            if len(path) > 1:
-                all_paths.append(path)
-    return all_paths
+    for source in dict.fromkeys(g.nodes() if sources is None else sources):
+        if source == target or source not in distance:
+            continue
+        if distance[source] > cutoff:
+            found.truncated = True
+            continue
+        path = {source: None}  # an ordered set
+        stack = [iter(g[source])]
+        while stack:
+            child = next(stack[-1], None)
+            if child is None:
+                stack.pop()
+                path.popitem()
+                continue
+            if steps_left <= 0:
+                found.truncated = True
+                return found
+            steps_left -= 1
+            if child in path or child not in distance:
+                continue
+            if len(path) + distance[child] > cutoff:
+                found.truncated = True
+            elif child == target:
+                if len(found) >= max_paths:
+                    found.truncated = True
+                    return found
+                found.append([*path, child])
+            else:
+                path[child] = None
+                stack.append(iter(g[child]))
+    return found
 
 
 find_attack_paths = get_all_simple_paths_to_target
@@ -260,7 +296,8 @@ def find_best_edges_within_budget(
 
 def compute_node_risk_features(g: nx.DiGraph) -> list[dict]:
     """Вычисляет базовые графовые признаки узлов для будущего ML/ранжирования."""
-    betweenness = nx.betweenness_centrality(g, normalized=True)
+    sample = 50 if len(g) > MAX_EXACT_BETWEENNESS_NODES else None
+    betweenness = nx.betweenness_centrality(g, k=sample, normalized=True, seed=42)
     features = []
 
     for node in g.nodes():
@@ -328,31 +365,15 @@ def _collect_simple_paths(
     sources: list[str] | set[str] | None = None,
     max_paths: int = 512,
 ) -> list[list[tuple[str, str]]]:
-    """Enumerate directed simple edge-paths of up to max_steps edges (None: any length)."""
-    if target not in G:
-        return []
-
-    if sources is not None:
-        source_nodes = [n for n in sources if n in G and n != target]
-    else:
-        source_nodes = [n for n in G.nodes() if n != target]
-
-    paths: list[list[tuple[str, str]]] = []
-    seen_edge_tuples: set[tuple[tuple[str, str], ...]] = set()
-
-    for src in source_nodes:
-        for node_path in islice(
-            nx.all_simple_paths(G, source=src, target=target, cutoff=max_steps),
-            max_paths,
-        ):
-            edge_path = [(node_path[i], node_path[i + 1]) for i in range(len(node_path) - 1)]
-            edge_key = tuple(edge_path)
-            if edge_path and edge_key not in seen_edge_tuples:
-                seen_edge_tuples.add(edge_key)
-                paths.append(edge_path)
-                if len(paths) >= max_paths:
-                    return paths
-    return paths
+    """Enumerate directed simple edge-paths of up to max_steps edges (None: MAX_PATH_LENGTH)."""
+    node_paths = get_all_simple_paths_to_target(
+        G,
+        target,
+        sources=None if sources is None else list(sources),
+        cutoff=max_steps,
+        max_paths=max_paths,
+    )
+    return [list(zip(path, path[1:])) for path in node_paths]
 
 
 def find_optimal_milp_cuts(

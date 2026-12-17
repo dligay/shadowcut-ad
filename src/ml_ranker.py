@@ -3,6 +3,8 @@
 from collections import Counter
 import networkx as nx
 
+from src.hardener import get_all_simple_paths_to_target
+
 try:
     from sklearn.ensemble import RandomForestRegressor
 
@@ -95,20 +97,9 @@ class EdgeImpactRanker:
     ) -> "EdgeImpactRanker":
         """Собирает обучающий таргет по путям атаки в текущем графе и обучает модель."""
         edge_hits = Counter()
-        count = 0
-
-        for node in g.nodes():
-            if node == target:
-                continue
-            for path in nx.all_simple_paths(g, source=node, target=target):
-                if len(path) > 1:
-                    for i in range(len(path) - 1):
-                        edge_hits[(path[i], path[i + 1])] += 1
-                    count += 1
-                    if count >= max_paths:
-                        break
-            if count >= max_paths:
-                break
+        for path in get_all_simple_paths_to_target(g, target, max_paths=max_paths):
+            for i in range(len(path) - 1):
+                edge_hits[(path[i], path[i + 1])] += 1
 
         edges_to_score = list(edge_hits.keys()) if edge_hits else list(g.edges())
         if not edges_to_score:
@@ -175,16 +166,7 @@ def find_edges_ml_ranked(
     plan = []
 
     for step in range(1, steps + 1):
-        candidate_sources = (
-            [n for n in work_graph.nodes() if n != target]
-            if sources is None
-            else [n for n in sources if n != target and n in work_graph]
-        )
-        paths = []
-        for node in candidate_sources:
-            for p in nx.all_simple_paths(work_graph, source=node, target=target):
-                if len(p) > 1:
-                    paths.append(p)
+        paths = get_all_simple_paths_to_target(work_graph, target, sources=sources)
 
         if not paths:
             break
@@ -208,16 +190,7 @@ def find_edges_ml_ranked(
 
         work_graph.remove_edge(*best_edge)
 
-        rem_paths = 0
-        rem_sources = (
-            [n for n in work_graph.nodes() if n != target]
-            if sources is None
-            else [n for n in sources if n != target and n in work_graph]
-        )
-        for node in rem_sources:
-            rem_paths += sum(
-                1 for p in nx.all_simple_paths(work_graph, source=node, target=target) if len(p) > 1
-            )
+        rem_paths = len(get_all_simple_paths_to_target(work_graph, target, sources=sources))
 
         plan.append(
             {

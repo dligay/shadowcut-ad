@@ -27,6 +27,9 @@ analysis = analyze(
     max_budget=settings.max_budget,
 )
 if not analysis.initial_paths:
+    if analysis.truncated:  # nothing found within the limits is not the same as no paths
+        st.warning(t(lang, "truncated"))
+        st.stop()
     st.info(t(lang, "no_paths"))
     st.stop()
 

@@ -15,13 +15,17 @@ from src.hardener import build_sample_ad_graph
 from src.i18n import t
 
 DEFAULT_TARGET = "DOMAIN_ADMINS"
+MAX_UPLOAD_MB = 20
+MAX_NODES = 20_000
+MAX_EDGES = 100_000
 
 
 @dataclass(frozen=True)
 class GraphData:
     graph: nx.DiGraph | None  # None: nothing to analyze yet
     data_id: str  # changes with the data, so target and entry points start afresh
-    error: str | None = None
+    error: str | None = None  # why the file could not be parsed
+    limit_error: str | None = None  # localized: the file or graph is too large
 
 
 @dataclass(frozen=True)
@@ -68,6 +72,9 @@ def _load_file(lang: str) -> GraphData:
     uploaded = st.file_uploader(t(lang, "bh_upload"), type=["json"], key="bh_json_uploader")
     if uploaded is None:
         return GraphData(None, "file-none")
+    if uploaded.size > MAX_UPLOAD_MB * 1024 * 1024:
+        message = t(lang, "upload_too_large", limit=MAX_UPLOAD_MB)
+        return GraphData(None, "file-too-large", limit_error=message)
     raw = uploaded.getvalue()
     data_id = f"file-{hashlib.sha256(raw).hexdigest()[:16]}"
     try:
@@ -76,6 +83,17 @@ def _load_file(lang: str) -> GraphData:
         )
     except Exception as exc:  # any malformed export must end as a message, never as demo data
         return GraphData(None, data_id, error=f"{type(exc).__name__}: {exc}")
+    nodes, edges = graph.number_of_nodes(), graph.number_of_edges()
+    if nodes > MAX_NODES or edges > MAX_EDGES:
+        message = t(
+            lang,
+            "graph_too_large",
+            nodes=nodes,
+            edges=edges,
+            max_nodes=MAX_NODES,
+            max_edges=MAX_EDGES,
+        )
+        return GraphData(None, data_id, limit_error=message)
     return GraphData(graph, data_id)
 
 

@@ -160,6 +160,7 @@ def _rollback_block(step: int, src: str, dst: str, relation: str) -> list[str]:
 def generate_remediation_scripts(
     plan: list[dict],
     target: str = "DOMAIN_ADMINS",
+    truncated: bool = False,
 ) -> dict[str, str]:
     """
     Generate safe, reviewable PowerShell scripts ('remediate.ps1' and 'rollback.ps1')
@@ -196,6 +197,14 @@ def generate_remediation_scripts(
         "",
         *preamble,
     ]
+
+    if truncated:
+        warning = [
+            "Write-Warning 'Attack path search hit its limits: this plan may not cut all paths.'",
+            "",
+        ]
+        remediate_lines.extend(warning)
+        rollback_lines.extend(warning)
 
     if not plan:
         remediate_lines.append("Write-Host 'No remediation steps in current plan.' -ForegroundColor Green")
