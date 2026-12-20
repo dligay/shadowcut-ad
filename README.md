@@ -6,6 +6,8 @@ ShadowCut-AD takes a BloodHound/SharpHound collection (or a synthetic graph), en
 
 ![tests](https://github.com/dligay/shadowcut-ad/actions/workflows/tests.yml/badge.svg)
 
+![ShadowCut-AD demo](docs/demo.gif)
+
 ## Why
 
 Attack-path tools show *what is exploitable*. Defenders still need to decide *what to fix first* when every fix costs effort and some links cannot be removed. ShadowCut-AD treats this as cost-weighted edge interdiction: sever all paths from `owned` nodes to `DOMAIN_ADMINS` at minimum total cost, and report how far each heuristic is from the optimum.
