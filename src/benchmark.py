@@ -11,6 +11,8 @@ from src.generator import generate_synthetic_ad_graph
 from src.hardener import (
     _collect_simple_paths,
     find_best_edges_to_cut,
+    find_best_edges_within_budget,
+    find_edges_choke_points,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
     find_optimal_milp_cuts,
@@ -82,6 +84,8 @@ def run_benchmark(
     include_ml: bool = False,
     include_exact: bool = False,
     max_steps: int | None = None,
+    include_choke: bool = False,
+    budget: float | None = None,
 ) -> list[dict]:
     """
     Evaluate budgeted attack-path interdiction strategies across synthetic AD graphs.
@@ -89,6 +93,9 @@ def run_benchmark(
     When include_exact=True, evaluates all strategies on the same bounded simple-path
     set (_collect_simple_paths up to horizon) and computes optimality gap against
     the exact MILP solver under the reference greedy remediation budget.
+
+    `budget` replaces that reference budget. Only budget-aware strategies run then:
+    the others would overspend and their gap would not be comparable.
     """
     if seeds is None:
         seeds = [42, 7, 13, 21, 99]
@@ -121,6 +128,26 @@ def run_benchmark(
                 max_steps=horizon,
                 sources=src,
             )
+        )
+
+    if budget is not None:
+        exact = strategies.get("Exact MILP (Optimum)")
+        strategies = {
+            "Budgeted greedy (hits/cost)": lambda g, src, limit: find_best_edges_within_budget(
+                g, target="DOMAIN_ADMINS", max_budget=limit, sources=src,
+                max_length=horizon if include_exact else None,
+            ),
+        }
+        if exact:
+            strategies["Exact MILP (Optimum)"] = exact
+    if include_choke:
+        strategies["Choke points"] = lambda g, src, limit: find_edges_choke_points(
+            g,
+            target="DOMAIN_ADMINS",
+            steps=steps,
+            sources=src,
+            max_budget=limit,
+            max_length=horizon if include_exact else None,
         )
 
     agg = {
@@ -166,6 +193,8 @@ def run_benchmark(
 
         ref_plan = find_best_edges_to_cut(g, target="DOMAIN_ADMINS", steps=steps, sources=sources)
         ref_budget = round(sum(item["cost"] for item in ref_plan), 4)
+        if budget is not None:
+            ref_budget = budget
 
         seed_removed: dict[str, int] = {}
         seed_metrics: dict[str, dict] = {}
@@ -288,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--num-owned", type=int, default=2)
     parser.add_argument("--owned-only", action="store_true")
     parser.add_argument("--include-exact", action="store_true")
+    parser.add_argument("--include-choke", action="store_true")
+    parser.add_argument("--budget", type=float, default=None)
     parser.add_argument(
         "--seeds",
         type=int,
@@ -308,11 +339,13 @@ def main(argv: list[str] | None = None) -> int:
         include_ml=True,
         include_exact=args.include_exact,
         max_steps=args.max_steps,
+        include_choke=args.include_choke,
+        budget=args.budget,
     )
     print(
         f"Config: seeds={len(args.seeds)}, steps={args.steps}, "
         f"users={args.num_users}, groups={args.num_groups}, computers={args.num_computers}, "
-        f"extra_edges={args.extra_edges}, num_owned={args.num_owned}, owned_only={args.owned_only}"
+        f"extra_edges={args.extra_edges}, num_owned={args.num_owned}, owned_only={args.owned_only}, budget={args.budget}"
     )
     if rows:
         print(

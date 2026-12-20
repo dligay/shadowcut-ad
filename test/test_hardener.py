@@ -1,6 +1,6 @@
 import networkx as nx
 
-from src.benchmark import run_benchmark
+from src.benchmark import _edges_from_plan_output, run_benchmark
 from src.bh_loader import get_owned_nodes, load_bloodhound_json
 from src.generator import generate_synthetic_ad_graph
 from src.hardener import (
@@ -10,6 +10,7 @@ from src.hardener import (
     find_best_edges_to_cut,
     find_best_edges_within_budget,
     find_choke_points,
+    find_edges_choke_points,
     find_edges_cheapest_first,
     find_edges_greedy_unweighted,
     find_optimal_milp_cuts,
@@ -256,6 +257,33 @@ def test_scalability_stress_owned_and_dense_graphs():
     for row in dense_rows:
         assert 0.0 <= row["avg_optimality_gap_pct"] <= 100.0
         assert row["avg_runtime_ms"] < 5000.0
+
+
+def test_choke_point_strategy_isolates_top_node_within_budget():
+    g = nx.DiGraph()
+    for u, v, cost in [("a", "hub", 1), ("b", "hub", 1), ("hub", "x", 2), ("hub", "y", 2),
+                       ("x", "T", 9), ("y", "T", 9)]:
+        g.add_edge(u, v, cost=cost)
+    plan = find_edges_choke_points(g, target="T", steps=1, sources=["a", "b"])
+    assert _edges_from_plan_output(plan) == {("hub", "x"), ("hub", "y")}
+    assert plan[-1]["remaining_paths_after_cut"] == 0
+
+    limited = find_edges_choke_points(g, target="T", sources=["a", "b"], max_budget=2)
+    assert sum(item["cost"] for item in limited) <= 2
+    assert _edges_from_plan_output(limited) == {("a", "hub"), ("b", "hub")}
+
+    g.edges["hub", "x"]["protected"] = True
+    assert ("hub", "x") not in _edges_from_plan_output(
+        find_edges_choke_points(g, target="T", sources=["a", "b"])
+    )
+
+
+def test_benchmark_fixed_budget_compares_only_budget_aware_strategies():
+    rows = run_benchmark(seeds=[42, 7], include_exact=True, include_choke=True, budget=3.0)
+    assert [r["strategy"] for r in rows] == [
+        "Budgeted greedy (hits/cost)", "Exact MILP (Optimum)", "Choke points"
+    ]
+    assert all(r["avg_total_cost"] <= 3.0 for r in rows)
 
 
 def test_choke_points_sample_graph_ranking():

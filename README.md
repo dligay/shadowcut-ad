@@ -63,6 +63,30 @@ Gap is `max(0, (cut_MILP - cut_strategy) / cut_MILP) * 100` measured in severed 
 
 **Read this with the caveat:** the generator routes all Tier-0 paths through one `DC_01 -> DOMAIN_ADMINS` edge, so the unweighted baseline wins trivially. These numbers show the harness and the relative cost of each method, not how the heuristics behave on a real multi-DC forest. Timings are from a single dev laptop.
 
+### Choke points vs exact MILP under a tight budget
+
+The choke-point heuristic isolates the node that sits on the most open paths, skipping nodes it cannot afford. With the default budget it would simply cut the `DC_01` bottleneck (cost 5), so this comparison fixes the budget below that. Paths are counted from all nodes, up to 3 steps, over the same 15 seeds; none were truncated.
+
+| Nodes (mean) | Gap at budget 3 / 4: choke points (%) | Gap at budget 3 / 4: budgeted greedy (%) | Time at budget 4: greedy / choke / MILP (ms) |
+|---:|---:|---:|---:|
+| 40 | 3.3 / 0 | 0 / 0 | 0.2 / 0.2 / 7.1 |
+| 78 | 10.0 / 3.0 | 3.3 / 0 | 0.3 / 0.4 / 7.4 |
+| 153 | 14.2 / 9.6 | 0 / 1.3 | 0.7 / 1.3 / 7.6 |
+| 304 | 0 / 5.0 | 0 / 0 | 1.3 / 4.1 / 15.6 |
+
+- Budgeted greedy (`hits/cost`) is as close to the optimum as choke points or closer in every cell, and was faster from 78 nodes up.
+- Gap is the mean over seeds and varies between them (standard deviation up to 30 points).
+- These budgets cut only a small share of paths (at most about 25%), and the share shrinks as graphs grow.
+- MILP is still fast here, so these sizes do not show where it stops being practical.
+
+One cell of the table:
+
+```bash
+python -m src.benchmark --include-exact --include-choke --budget 4 --steps 10 --max-steps 3 --num-users 100 --num-groups 20 --num-computers 32 --extra-edges 60
+```
+
+Sizes used (users / groups / computers / extra edges): 25/5/8/15, 50/10/16/30, 100/20/32/60, 200/40/64/120.
+
 ## SharpHound input
 
 Written against the SharpHoundCommon and BloodHound sources and tested only on synthetic fixtures. **It has not been validated on a real export yet.**

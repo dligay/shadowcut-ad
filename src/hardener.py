@@ -320,19 +320,68 @@ def find_edges_cheapest_first(
     return steps_log
 
 
+def find_edges_choke_points(
+    g: nx.DiGraph,
+    target: str = "DOMAIN_ADMINS",
+    steps: int = 3,
+    sources: list[str] | None = None,
+    max_budget: float | None = None,
+    max_length: int | None = None,
+) -> list[dict]:
+    """
+    Choke-point heuristic: isolate the node on the most open paths by cutting its out-edges
+    on those paths, for up to `steps` nodes. A node that does not fit `max_budget` is skipped.
+    """
+    paths = get_all_simple_paths_to_target(g, target, sources=sources, cutoff=max_length)
+    plan: list[dict] = []
+    spent = 0.0
+
+    for _ in range(steps):
+        counts = Counter(node for path in paths for node in path[:-1])
+        for node, _hits in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+            edges = sorted(
+                {(u, v) for path in paths for u, v in zip(path, path[1:]) if u == node}
+            )
+            edges = [
+                edge
+                for edge in edges
+                if not (g.edges[edge].get("immutable") or g.edges[edge].get("protected"))
+            ]
+            costs = [float(g.edges[edge].get("cost", 1.0)) for edge in edges]
+            total = spent + sum(costs)
+            if edges and (max_budget is None or round(total, 6) <= round(max_budget, 6)):
+                break
+        else:
+            break
+
+        spent = total
+        for edge, cost in zip(edges, costs):
+            paths = _without(paths, edge)
+            plan.append(
+                {
+                    "edge": f"{edge[0]} -> {edge[1]}",
+                    "cost": cost,
+                    "remaining_paths_after_cut": len(paths),
+                }
+            )
+
+    return plan
+
+
 def find_best_edges_within_budget(
     g: nx.DiGraph,
     target: str = "DOMAIN_ADMINS",
     max_budget: float = 10.0,
     max_steps: int = 10,
     sources: list[str] | None = None,
+    max_length: int | None = None,
 ) -> list[dict]:
     """Жадный выбор по hits/cost с ограничением суммарной стоимости ремедиации."""
     work_graph = g.copy()
     steps_log = []
     spent = 0.0
 
-    paths = get_all_simple_paths_to_target(g, target, sources=sources)
+    paths = get_all_simple_paths_to_target(g, target, sources=sources, cutoff=max_length)
 
     for step in range(1, max_steps + 1):
         if not paths:
