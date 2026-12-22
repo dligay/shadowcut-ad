@@ -89,6 +89,10 @@ python -m src.benchmark --include-exact --include-choke --budget 4 --steps 10 --
 
 Sizes used (users / groups / computers / extra edges): 25/5/8/15, 50/10/16/30, 100/20/32/60, 200/40/64/120.
 
+## Experiments
+
+Budgeted blocking measured by disconnected sources, against an exact MILP that enumerates no paths, with budget sweeps, graph structure and scalability. Results and commands: [experiments/RESULTS.md](experiments/RESULTS.md) (in Russian).
+
 ## SharpHound input
 
 Written against the SharpHoundCommon and BloodHound sources and tested only on synthetic fixtures. **It has not been validated on a real export yet.**
@@ -121,6 +125,7 @@ src/benchmark.py        multi-seed benchmark and optimality gap
 src/ml_ranker.py        RandomForest edge ranker
 src/remediation_gen.py  PowerShell remediation/rollback generator
 src/ui/, src/i18n.py    interface and en/ru strings
+experiments/            budgeted blocking experiments (not used by the app)
 launcher/               Windows launcher
 ai_supply_chain/        separate static scanner for AI model artifacts
 test/                   pytest suite
@@ -131,6 +136,8 @@ Design notes live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in Russian).
 ## Responsible use
 
 Use ShadowCut-AD only on directories you are authorized to assess. Review every generated script, run it with `-WhatIf` first, and test in a lab before production.
+
+The tool is for hardening and remediation. It does not collect data, exploit anything, evade controls or apply changes by itself, and contributions that add this will not be accepted. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Side module: AI supply-chain scanner
 

@@ -160,7 +160,7 @@ def _remediate_block(
             [
                 "# ACL / Replication Privilege Review:",
                 f"# 1) Inspect ACL: $dn = (Get-ADObject -Filter '{match} -eq $dst'{_on_server(sids)}).DistinguishedName; (Get-Acl \"AD:$dn\").Access | Where-Object {{ {trustee} }}",
-                f"# 2) Backup ACL before modifying: (Get-Acl \"AD:$dn\") | Export-Clixml '.\\backup_step{step}.xml'",
+                f"# 2) Backup ACL before modifying: (Get-Acl \"AD:$dn\").Sddl | Set-Content -Encoding UTF8 '.\\backup_step{step}.sddl'",
                 "# 3) Remove ACE via ADUC / dsacls / Set-Acl after owner sign-off (dry-run placeholder):",
                 _notice("[MANUAL ACL REVIEW REQUIRED] Revoke {0} for {1} on {2}"),
             ]
@@ -233,8 +233,9 @@ def _rollback_block(
         match = "objectSid" if sids else "Name"
         lines.extend(
             [
-                "# Restore backed-up ACL from Export-Clixml snapshot:",
-                f"# $dn = (Get-ADObject -Filter '{match} -eq $dst'{_on_server(sids)}).DistinguishedName; $acl = Import-Clixml '.\\backup_step{step}.xml'; Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
+                # SDDL, not Export-Clixml: Set-Acl rejects a deserialized AD security object
+                "# Restore the DACL saved as SDDL (this also reverts later changes to this DACL):",
+                f"# $dn = (Get-ADObject -Filter '{match} -eq $dst'{_on_server(sids)}).DistinguishedName; $acl = Get-Acl \"AD:$dn\"; $acl.SetSecurityDescriptorSddlForm((Get-Content -Raw -Encoding UTF8 '.\\backup_step{step}.sddl').Trim(), 'Access'); Set-Acl -Path \"AD:$dn\" -AclObject $acl -WhatIf",
                 _notice("[MANUAL ACL ROLLBACK] Restore ACL backup for {2} ({1})"),
             ]
         )
@@ -292,7 +293,7 @@ def generate_remediation_scripts(
         "  ShadowCut-AD Remediation Script (DRY-RUN / REVIEW MODE)",
         f"  Generated (UTC): {timestamp}",
         "  Pre-change backup hint:",
-        "    - Snapshot AD object ACLs with Export-Clixml or ldifde before removing -WhatIf.",
+        "    - Save each AD object ACL as SDDL (see the steps below) before removing -WhatIf.",
         "    - Test in a staging OU/domain before production rollout.",
         "#>",
         "",
