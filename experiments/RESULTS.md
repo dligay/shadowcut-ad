@@ -10,6 +10,7 @@ python -m experiments.scale --sizes 50000 --seeds 10 --time-limit 120 --out resu
 python -m experiments.scale_lagrangian --sizes 100 500 1000 5000 10000 --seeds 30 --out results_e3_lag.csv
 python -m experiments.scale_lagrangian --sizes 50000 --seeds 10 --out results_e3_lag_50k.csv
 python -m experiments.e3_summary results_e3*.csv
+python -m experiments.plot_gap results_e1.csv docs/gap_vs_budget.png                  # график в README
 ```
 
 Ребро `DC_01 -> DOMAIN_ADMINS` помечено неудаляемым, источники — все `user_*` и `srv_*`. Бюджет равен `alpha * C`, где `C` — стоимость минимального полного разреза. `Z` — число отрезанных источников, разрыв `(Z_milp - Z) / Z_milp`; он для всех методов считается одной проверкой достижимости.

@@ -12,6 +12,18 @@ ShadowCut-AD takes a BloodHound/SharpHound collection (or a synthetic graph), en
 
 Attack-path tools show *what is exploitable*. Defenders still need to decide *what to fix first* when every fix costs effort and some links cannot be removed. ShadowCut-AD treats this as cost-weighted edge interdiction: sever all paths from `owned` nodes to `DOMAIN_ADMINS` at minimum total cost, and report how far each heuristic is from the optimum.
 
+## How far are simple rules from optimal?
+
+![Mean gap to the optimum against the budget](docs/gap_vs_budget.png)
+
+The goal here is to cut off as many users and servers as possible from Domain Admins within a budget, measured against an exact solver on synthetic graphs of 39-152 nodes (30 seeds per size).
+
+- At the tightest budget both path-counting rules, including the greedy `hits/cost` rule, are about a third short of the optimum.
+- Dividing by cost does not always help: from half of the full-cut budget upwards, counting paths alone does better.
+- A minimum cut with a greedy top-up stays closest, at most 9% short on average. It lives in `experiments/` and is not in the app yet.
+
+Method, scalability and limits: [experiments/RESULTS.md](experiments/RESULTS.md) (in Russian). These are synthetic graphs with randomly assigned edge costs, not real directories.
+
 ## Features
 
 - **Graph sources:** SharpHound JSON files and zips, flat `{users, groups, computers}` and `{nodes, edges}` exports, plus a seeded synthetic generator for experiments.
