@@ -166,6 +166,11 @@ def _shortest_paths(
     return found
 
 
+def is_fixed(g: nx.DiGraph, edge: tuple[str, str]) -> bool:
+    """An edge marked as one that cannot be removed: no strategy may cut it."""
+    return bool(g.edges[edge].get("immutable") or g.edges[edge].get("protected"))
+
+
 def _without(paths: list[list[str]], edge: tuple[str, str]) -> list[list[str]]:
     """
     The paths that survive cutting `edge`.
@@ -205,6 +210,8 @@ def find_best_edges_to_cut(
         best_hits = 0
 
         for edge, hits in edge_hit_count.items():
+            if is_fixed(work_graph, edge):
+                continue
             cost = work_graph.edges[edge].get("cost", 1.0)
             score = hits / cost
             if score > best_score:
@@ -257,7 +264,12 @@ def find_edges_greedy_unweighted(
             for i in range(len(path) - 1):
                 edge_hit_count[(path[i], path[i + 1])] += 1
 
-        best_edge, best_hits = edge_hit_count.most_common(1)[0]
+        best = next(
+            (item for item in edge_hit_count.most_common() if not is_fixed(work_graph, item[0])), None
+        )
+        if best is None:
+            break
+        best_edge, best_hits = best
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
@@ -297,8 +309,11 @@ def find_edges_cheapest_first(
             for i in range(len(path) - 1):
                 edge_hit_count[(path[i], path[i + 1])] += 1
 
+        cuttable = [item for item in edge_hit_count.items() if not is_fixed(work_graph, item[0])]
+        if not cuttable:
+            break
         best_edge, best_hits = min(
-            edge_hit_count.items(),
+            cuttable,
             key=lambda item: (
                 work_graph.edges[item[0]].get("cost", 1.0),
                 -item[1],

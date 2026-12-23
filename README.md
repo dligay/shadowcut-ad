@@ -26,7 +26,7 @@ Method, scalability and limits: [experiments/RESULTS.md](experiments/RESULTS.md)
 
 ## Features
 
-- **Graph sources:** SharpHound JSON files and zips, flat `{users, groups, computers}` and `{nodes, edges}` exports, plus a seeded synthetic generator for experiments.
+- **Graph sources:** SharpHound JSON files and zips, flat `{users, groups, computers}` and `{nodes, edges}` exports, plus a seeded synthetic generator for experiments. In `{nodes, edges}` an edge marked `"protected": true` is never cut.
 - **Strategies, all scored on the same path set:**
   - *ShadowCut* greedy, picks edges by `paths severed / remediation cost`.
   - *Baseline Hits* (unweighted) and *Baseline Cheapest*.
@@ -111,6 +111,7 @@ Written against the SharpHoundCommon and BloodHound sources and tested only on s
 
 - **Reads:** users, groups, computers and domains from `{"meta", "data"}` files or zips, in memory.
 - **Edges:** group and primary-group membership; sessions; local Administrators, RDP, DCOM and Remote Management groups; delegation (constrained, resource-based, unconstrained); SID history; gMSA/sMSA password reads; ACEs granting control of users, groups, computers or the domain; DCSync (`GetChanges` and `GetChangesAll` on the same principal).
+- **Built-in membership:** as BloodHound does, Domain Users and Domain Computers are added to Authenticated Users, and that to Everyone, when a right refers to these groups. These links and the default primary groups are never cut.
 - **Target:** `DOMAIN_ADMINS` stands for Domain Admins (RID 512), Enterprise Admins (519), `BUILTIN\Administrators`, the domain object and writable domain controllers.
 - **Skipped:** GPOs, OUs and inheritance, ADCS, trusts, user rights assignments, `SPNTargets`, `WriteGPLink`, and BloodHound's post-processed edges.
 - `CanRDP` is derived from Remote Desktop Users membership only, so it can overstate access.

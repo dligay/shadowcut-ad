@@ -116,6 +116,9 @@ def load_bloodhound_json(
             cost = _edge_cost(edge.get("cost", costs.get(rel, 2.5)))
             if src != dst:
                 g.add_edge(src, dst, relation=rel, cost=cost)
+                # an edge the user says cannot be removed: the strategies never cut it
+                if any(str(edge.get(flag)).lower() == "true" for flag in ("protected", "immutable")):
+                    g.edges[src, dst]["protected"] = True
         return g
 
     # 2. Стандартная структура BloodHound (users / groups / computers)

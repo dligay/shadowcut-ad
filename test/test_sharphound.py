@@ -5,11 +5,13 @@ import json
 import time
 import zipfile
 
+import networkx as nx
 import pytest
 
 from src.hardener import find_best_edges_to_cut
 from src.i18n import t
 from src.remediation_gen import generate_remediation_scripts
+from src.service import analyze
 from src.sharphound import UploadError, load_uploads
 from src.ui import sidebar
 from test_ui import _run
@@ -369,3 +371,65 @@ def test_app_reports_an_unpaired_surrogate(lang):
     raw = _doc("users", _obj(ALICE, "a\udfff"))
     at.file_uploader(key="bh_json_uploader").upload("u.json", raw, "application/json").run()
     assert not at.exception and [e.value for e in at.error] == [t(lang, "bh_parse_err")]
+
+
+def _built_in_groups(principal):
+    """An ordinary account, and Domain Admins that `principal` controls."""
+    return {
+        "users.json": _doc("users", _obj(ALICE, A, PrimaryGroupSID=USERS_GRP)),
+        "groups.json": _doc(
+            "groups",
+            _obj(USERS_GRP, DU),
+            _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Aces=[_ace(principal, "GenericAll")]),
+        ),
+    }
+
+
+@pytest.mark.parametrize("principal", ["EXAMPLE.TEST-S-1-5-11", "EXAMPLE.TEST-S-1-1-0"])
+def test_rights_of_built_in_groups_reach_every_account(principal):
+    g = _load(_built_in_groups(principal))
+    assert nx.has_path(g, A, T)
+    # Nobody can be taken out of these groups: the right itself has to go
+    plan = find_best_edges_to_cut(g, sources=[A], steps=3)
+    assert len(plan) == 1 and plan[0]["relation"] == "GenericAll"
+    scripts = generate_remediation_scripts(plan, graph=g)["remediate.ps1"]
+    assert f"$src = '{principal.removeprefix('EXAMPLE.TEST-')}'" in scripts
+
+
+def test_built_in_groups_appear_only_when_something_refers_to_them():
+    assert not any("S-1-" in n or "EVERYONE" in n for n in _load(_files()).nodes)
+
+
+def test_default_primary_group_is_never_cut():
+    admins = [f"{DOM}-{1500 + i}" for i in range(5)]
+    computers = [
+        _obj(f"{DOM}-{2500 + i}", f"PC{i}", Aces=[_ace(USERS_GRP, "GenericAll")],
+             Sessions=_results({"UserSID": admin, "ComputerSID": f"{DOM}-{2500 + i}"}))
+        for i, admin in enumerate(admins)
+    ]  # fmt: skip
+    files = {
+        "users.json": _doc("users", _obj(ALICE, A, PrimaryGroupSID=USERS_GRP),
+                           *(_obj(admin, f"ADM{i}") for i, admin in enumerate(admins))),
+        "groups.json": _doc("groups", _obj(USERS_GRP, DU),
+                            _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Members=_ref(*admins))),
+        "computers.json": _doc("computers", *computers),
+    }  # fmt: skip
+    # Cutting ALICE -> Domain Users would be one change against five, but it cannot be made
+    result = analyze(_load(files), sources=[A], max_cuts=10, max_budget=30.0)
+    for plan in (result.plan, result.milp_steps, result.hits_plan, result.cheapest_plan, result.ml_plan):
+        assert plan and f"{A} -> {DU}" not in [step["edge"] for step in plan]
+
+
+@pytest.mark.parametrize("flag", [True, "true"])
+def test_protected_edges_of_the_simple_format_are_never_cut(flag):
+    data = {
+        "nodes": [{"id": "u"}, {"id": "g"}],
+        "edges": [
+            {"source": "u", "target": "g", "relation": "MemberOf", "cost": 1, "protected": flag},
+            {"source": "g", "target": "DOMAIN ADMINS", "relation": "GenericAll", "cost": 5},
+        ],
+    }
+    g = _load({"x.json": json.dumps(data).encode()})
+    result = analyze(g, sources=["u"], max_cuts=1)
+    for plan in (result.plan, result.milp_steps, result.hits_plan, result.cheapest_plan, result.ml_plan):
+        assert [step["edge"] for step in plan] == [f"g -> {T}"]
