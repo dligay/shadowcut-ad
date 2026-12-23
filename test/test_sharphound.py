@@ -5,12 +5,15 @@ import json
 import time
 import zipfile
 
+import networkx as nx
 import pytest
 
+from src.bh_loader import load_bloodhound_json
 from src.hardener import find_best_edges_to_cut
 from src.i18n import t
 from src.remediation_gen import generate_remediation_scripts
-from src.sharphound import UploadError, load_uploads
+from src.service import analyze
+from src.sharphound import UploadError, load_sharphound, load_uploads
 from src.ui import sidebar
 from test_ui import _run
 
@@ -210,7 +213,9 @@ def test_hostile_names_and_identifiers_stay_quoted():
     evil, evil_sid = "x'; Invoke-Pwned; '", "S-1-$(Invoke-Pwned)"
     files = {
         "users.json": _doc("users", _obj(evil_sid, evil), _obj(BOB, "B")),
-        "groups.json": _doc("groups", _obj(DA, evil + "da", Members=_ref(evil_sid, BOB))),
+        "groups.json": _doc(
+            "groups", _obj(DA, evil + "da", Aces=[_ace(evil_sid, "GenericAll"), _ace(BOB, "GenericAll")])
+        ),
     }
     g = _load(files)
     plan = find_best_edges_to_cut(g, steps=5)
@@ -369,3 +374,164 @@ def test_app_reports_an_unpaired_surrogate(lang):
     raw = _doc("users", _obj(ALICE, "a\udfff"))
     at.file_uploader(key="bh_json_uploader").upload("u.json", raw, "application/json").run()
     assert not at.exception and [e.value for e in at.error] == [t(lang, "bh_parse_err")]
+
+
+def _built_in_groups(principal):
+    """An ordinary account, and Domain Admins that `principal` controls."""
+    return {
+        "users.json": _doc("users", _obj(ALICE, A, PrimaryGroupSID=USERS_GRP)),
+        "groups.json": _doc(
+            "groups",
+            _obj(USERS_GRP, DU),
+            _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Aces=[_ace(principal, "GenericAll")]),
+        ),
+    }
+
+
+@pytest.mark.parametrize("principal", ["EXAMPLE.TEST-S-1-5-11", "EXAMPLE.TEST-S-1-1-0"])
+def test_rights_of_built_in_groups_reach_every_account(principal):
+    g = _load(_built_in_groups(principal))
+    assert nx.has_path(g, A, T)
+    # Nobody can be taken out of these groups: the right itself has to go
+    plan = find_best_edges_to_cut(g, sources=[A], steps=3)
+    assert len(plan) == 1 and plan[0]["relation"] == "GenericAll"
+    scripts = generate_remediation_scripts(plan, graph=g)["remediate.ps1"]
+    assert f"$src = '{principal.removeprefix('EXAMPLE.TEST-')}'" in scripts
+
+
+def test_built_in_groups_appear_only_when_something_refers_to_them():
+    assert not any("S-1-" in n or "EVERYONE" in n for n in _load(_files()).nodes)
+
+
+def test_default_primary_group_is_never_cut():
+    admins = [f"{DOM}-{1500 + i}" for i in range(5)]
+    computers = [
+        _obj(f"{DOM}-{2500 + i}", f"PC{i}", Aces=[_ace(USERS_GRP, "GenericAll")],
+             Sessions=_results({"UserSID": admin, "ComputerSID": f"{DOM}-{2500 + i}"}))
+        for i, admin in enumerate(admins)
+    ]  # fmt: skip
+    files = {
+        "users.json": _doc("users", _obj(ALICE, A, PrimaryGroupSID=USERS_GRP),
+                           *(_obj(admin, f"ADM{i}") for i, admin in enumerate(admins))),
+        "groups.json": _doc("groups", _obj(USERS_GRP, DU),
+                            _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Members=_ref(*admins))),
+        "computers.json": _doc("computers", *computers),
+    }  # fmt: skip
+    # Cutting ALICE -> Domain Users would be one change against five, but it cannot be made
+    result = analyze(_load(files), sources=[A], max_cuts=10, max_budget=30.0)
+    for plan in (result.plan, result.milp_steps, result.hits_plan, result.cheapest_plan, result.ml_plan):
+        assert plan and f"{A} -> {DU}" not in [step["edge"] for step in plan]
+
+
+@pytest.mark.parametrize("flag", [True, "true"])
+def test_protected_edges_of_the_simple_format_are_never_cut(flag):
+    data = {
+        "nodes": [{"id": "u"}, {"id": "g"}],
+        "edges": [
+            {"source": "u", "target": "g", "relation": "MemberOf", "cost": 1, "protected": flag},
+            {"source": "g", "target": "DOMAIN ADMINS", "relation": "GenericAll", "cost": 5},
+        ],
+    }
+    g = _load({"x.json": json.dumps(data).encode()})
+    result = analyze(g, sources=["u"], max_cuts=1)
+    for plan in (result.plan, result.milp_steps, result.hits_plan, result.cheapest_plan, result.ml_plan):
+        assert [step["edge"] for step in plan] == [f"g -> {T}"]
+
+
+def test_administrators_are_not_removed_and_not_counted():
+    admin = f"{DOM}-1600"
+    files = {
+        "users.json": _doc("users", _obj(ALICE, A), _obj(admin, "ADMIN@EXAMPLE.TEST")),
+        "groups.json": _doc("groups", _obj(HELP, H, Members=_ref(ALICE)),
+                            _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Members=_ref(admin))),
+        "computers.json": _doc("computers", _obj(PC, P, Sessions=_results({"UserSID": admin, "ComputerSID": PC}),
+                                                 LocalGroups=[{"ObjectIdentifier": f"{PC}-544",
+                                                               **_results(*_ref(HELP))}])),
+    }  # fmt: skip
+    result = analyze(_load(files), max_cuts=4)
+    assert result.privileged == ["ADMIN@EXAMPLE.TEST"]
+    assert "ADMIN@EXAMPLE.TEST" not in result.accounts
+    # The way in is the admin's session or the help desk's right, never the admin's membership
+    for plan in (result.plan, result.milp_steps, result.reach_plan, result.hits_plan):
+        assert plan and f"ADMIN@EXAMPLE.TEST -> {T}" not in [step["edge"] for step in plan]
+    assert result.exposed_after(result.recommended) == 0
+
+
+def test_a_group_inside_a_privileged_group_can_be_taken_out():
+    files = {
+        "users.json": _doc("users", _obj(ALICE, A), _obj(BOB, B)),
+        "groups.json": _doc("groups", _obj(HELP, H, Members=_ref(ALICE, BOB)),
+                            _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST",
+                                 Members=[{"ObjectIdentifier": HELP, "ObjectType": "Group"}])),
+    }  # fmt: skip
+    result = analyze(_load(files), max_cuts=1)
+    assert not result.privileged and result.exposed_before == 2
+    assert [step["edge"] for step in result.reach_plan] == [f"{H} -> {T}"]
+
+
+@pytest.mark.parametrize("sid", [f"{DOM}-518", "EXAMPLE.TEST-S-1-5-32-548", "EXAMPLE.TEST-S-1-5-32-549",
+                                 "EXAMPLE.TEST-S-1-5-32-550", "EXAMPLE.TEST-S-1-5-32-551"])
+def test_other_tier_zero_groups_are_part_of_the_target(sid):
+    files = {
+        "users.json": _doc("users", _obj(ALICE, A), _obj(BOB, B, Aces=[_ace(ALICE, "GenericAll")])),
+        "groups.json": _doc("groups", _obj(sid, "OPERATORS@EXAMPLE.TEST", Members=_ref(BOB))),
+    }
+    g = _load(files)
+    assert list(nx.shortest_path(g, A, T)) == [A, B, T]
+    assert g.nodes[B]["privileged"]
+
+
+def test_disabled_accounts_are_not_entry_points():
+    files = {
+        "users.json": _doc("users", _obj(ALICE, A), {**_obj(BOB, B), "Properties": {"name": B, "enabled": False}},
+                           _obj(CAROL, C, Aces=[_ace(BOB, "GenericAll")])),
+        "groups.json": _doc("groups", _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Aces=[_ace(CAROL, "GenericAll")])),
+    }  # fmt: skip
+    result = analyze(_load(files))
+    assert sorted(result.accounts) == [A, C]
+    assert all(path[0] != B for path in result.initial_paths)
+    # An account named as compromised counts whatever its state
+    assert analyze(_load(files), sources=[B]).accounts == [B]
+
+
+def test_simple_format_knows_disabled_accounts_and_administrators():
+    export = {
+        "nodes": [{"id": "admin", "role": "user"}, {"id": "old", "role": "user", "enabled": False},
+                  {"id": "ann", "role": "user"}],
+        "edges": [{"source": "admin", "target": "DOMAIN ADMINS@CORP", "relation": "MemberOf"},
+                  {"source": "old", "target": "admin", "relation": "GenericAll"},
+                  {"source": "ann", "target": "admin", "relation": "ForceChangePassword"}],
+    }  # fmt: skip
+    result = analyze(load_bloodhound_json(export))
+    assert result.accounts == ["ann"] and result.privileged == ["admin"]
+    assert [step["edge"] for step in result.reach_plan] == ["ann -> admin"]
+
+
+@pytest.mark.parametrize("admin_of_dc_first", [True, False])
+def test_an_administrators_link_is_named_by_the_membership(admin_of_dc_first):
+    groups = _doc("groups", _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Members=_ref(ALICE)))
+    computers = _doc("computers", _obj(PC, P, IsDC=True, LocalGroups=[
+        {"ObjectIdentifier": f"{PC}-544", **_results(*_ref(ALICE))}]))  # fmt: skip
+    docs = [computers, groups] if admin_of_dc_first else [groups, computers]
+    g = load_sharphound([json.loads(d) for d in (_doc("users", _obj(ALICE, A)), *docs)])
+    edge = g.edges[A, T]
+    assert edge["relation"] == "MemberOf" and edge["immutable"]
+    assert {grant["relation"] for grant in edge["grants"]} == {"MemberOf", "AdminTo"}
+
+
+def test_no_plan_cuts_the_other_rights_of_an_administrator():
+    export = {
+        "nodes": [{"id": "admin", "role": "user"}, {"id": "ann", "role": "user"}],
+        "edges": [{"source": "admin", "target": "DOMAIN ADMINS@CORP", "relation": "MemberOf"},
+                  {"source": "admin", "target": "keys", "relation": "MemberOf"},
+                  {"source": "keys", "target": "DOMAIN ADMINS@CORP", "relation": "AdminTo"},
+                  {"source": "ann", "target": "pc", "relation": "AdminTo"},
+                  {"source": "pc", "target": "admin", "relation": "HasSession"}],
+    }  # fmt: skip
+    g = load_bloodhound_json(export)
+    result = analyze(g, max_cuts=4)
+    # One path per way to become the administrator, none that goes on from there
+    assert sorted(result.initial_paths) == [["ann", "pc", "admin", T], ["keys", T], ["pc", "admin", T]]
+    for name in ("shadowcut", "milp", "reach"):
+        assert "admin -> keys" not in [step["edge"] for step in result.steps(name)]
+    assert g.has_edge("admin", "keys")  # the graph given to analyze() is left as it was

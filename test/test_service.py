@@ -1,12 +1,15 @@
 import json
 
+import networkx as nx
 import pytest
 
-from src import service
+from src import hardener, service
 from src.hardener import (
     build_sample_ad_graph,
+    count_reaching,
     find_best_edges_to_cut,
     get_all_simple_paths_to_target,
+    order_cuts_by_exposure,
 )
 from src.i18n import TRANSLATIONS
 from src.service import analyze
@@ -29,7 +32,7 @@ def test_analyze_without_budget_matches_shadowcut_and_report_is_json():
 def test_every_strategy_respects_the_same_limits(budget):
     result = analyze(build_sample_ad_graph(), max_cuts=2, max_budget=budget)
     rows = {row["strategy"]: row for row in result.strategies()}
-    assert rows.keys() == {"shadowcut", "hits", "cheapest", "ml", "milp"}
+    assert rows.keys() == {"shadowcut", "hits", "cheapest", "ml", "milp", "reach"}
     for row in rows.values():
         assert row["cuts"] <= 2
         assert row["total_cost"] <= budget
@@ -123,3 +126,69 @@ def test_milp_plan_is_unavailable_past_the_path_limit(monkeypatch):
         result.report("milp")
     with pytest.raises(ValueError):
         result.steps("hits")
+
+
+def test_solver_plan_is_recommended_only_when_it_exposes_fewer_accounts():
+    g = build_sample_ad_graph()
+    one_cut = analyze(g, max_cuts=1)
+    # The solver's single cut is the way into the target; ShadowCut's leaves accounts exposed
+    assert [s["edge"] for s in one_cut.reach_plan] == ["dc_01 -> DOMAIN_ADMINS"]
+    assert one_cut.exposed_after("reach") == 0 < one_cut.exposed_after("shadowcut")
+    assert one_cut.recommended == "reach" and one_cut.reach_proven
+    report = json.loads(json.dumps(one_cut.report("reach")))
+    assert report["plan"] == one_cut.reach_plan
+    assert report["accounts_reaching_before"] == report["accounts"] == one_cut.exposed_before
+    assert report["accounts_reaching_after"] == 0 and report["accounts_reaching_is_proven_minimal"]
+    # With nothing to gain the plan the app always had stays the default
+    assert analyze(g, sources=["user_1"], max_cuts=3).recommended == "shadowcut"
+
+
+@pytest.mark.parametrize("budget", [None, 6.0])
+def test_exposure_is_exact_when_the_path_list_is_cut_short(budget, monkeypatch):
+    monkeypatch.setattr(hardener, "MAX_PATHS", 3)
+    result = analyze(build_sample_ad_graph(), max_cuts=2, max_budget=budget)
+    assert result.truncated and result.milp_plan is None
+    assert result.exposed_before == len(result.accounts) == 10
+    cut = build_sample_ad_graph()
+    cut.remove_edges_from(tuple(s["edge"].split(" -> ")) for s in result.reach_plan)
+    assert result.exposed_after("reach") == len(nx.ancestors(cut, "DOMAIN_ADMINS"))
+    assert result.exposed_after("reach") <= result.exposed_after("shadowcut")
+
+
+def test_cuts_that_change_nothing_are_dropped_and_the_rest_ordered():
+    g = nx.DiGraph()
+    g.add_edges_from([("a", "h"), ("b", "h"), ("c", "d")], cost=1.0)
+    g.add_edges_from([("h", "T"), ("d", "T")], cost=1.0)
+    cuts = [("c", "d"), ("a", "h"), ("h", "T")]  # ("a", "h") adds nothing once ("h", "T") is cut
+    assert order_cuts_by_exposure(g, ["a", "b", "c"], "T", cuts) == [("h", "T"), ("c", "d")]
+    assert count_reaching(g, ["a", "b", "c"], "T", [("h", "T")]) == 1
+
+
+@pytest.mark.parametrize("cuts, budget, expected", [
+    (2, None, [("h", "T")]),
+    (1, 0.5, None),  # the cut costs more than the budget
+])
+def test_a_cheap_full_cut_needs_no_solver(cuts, budget, expected):
+    g = nx.DiGraph()
+    g.add_edges_from([("a", "h"), ("b", "h"), ("h", "T")], cost=1.0)
+    assert service._separating_cut(g, ["a", "b"], "T", budget, cuts) == expected
+
+
+def test_no_full_cut_where_a_link_cannot_be_cut():
+    g = nx.DiGraph()
+    g.add_edge("a", "T", cost=1.0, protected=True)
+    assert service._separating_cut(g, ["a"], "T", None, 4) is None
+
+
+def test_a_solver_that_found_nothing_is_not_shown_as_a_plan(monkeypatch):
+    monkeypatch.setattr(service, "_separating_cut", lambda *args: None)
+    monkeypatch.setattr(
+        service,
+        "find_reachability_milp_cuts",
+        lambda *args, **kwargs: {"cut_edges": [], "incumbent_edges": [], "optimal": False},
+    )
+    result = analyze(build_sample_ad_graph())
+    assert result.reach_plan == [] and not result.reach_proven
+    assert "reach" not in {row["strategy"] for row in result.strategies()}
+    assert result.recommended == "shadowcut"
+    json.dumps(result.report())

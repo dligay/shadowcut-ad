@@ -1,9 +1,11 @@
 """Budgeted attack-path interdiction heuristics, exact MILP solver, and structural node features for BloodHound-style AD graphs."""
 
 from collections import Counter, deque
+import time
 import networkx as nx
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
+from scipy.sparse import coo_array
 
 # Bounds of path enumeration, so that large real graphs cannot hang it
 MAX_PATH_LENGTH = 15  # edges
@@ -164,6 +166,11 @@ def _shortest_paths(
     return found
 
 
+def is_fixed(g: nx.DiGraph, edge: tuple[str, str]) -> bool:
+    """An edge marked as one that cannot be removed: no strategy may cut it."""
+    return bool(g.edges[edge].get("immutable") or g.edges[edge].get("protected"))
+
+
 def _without(paths: list[list[str]], edge: tuple[str, str]) -> list[list[str]]:
     """
     The paths that survive cutting `edge`.
@@ -203,6 +210,8 @@ def find_best_edges_to_cut(
         best_hits = 0
 
         for edge, hits in edge_hit_count.items():
+            if is_fixed(work_graph, edge):
+                continue
             cost = work_graph.edges[edge].get("cost", 1.0)
             score = hits / cost
             if score > best_score:
@@ -255,7 +264,12 @@ def find_edges_greedy_unweighted(
             for i in range(len(path) - 1):
                 edge_hit_count[(path[i], path[i + 1])] += 1
 
-        best_edge, best_hits = edge_hit_count.most_common(1)[0]
+        best = next(
+            (item for item in edge_hit_count.most_common() if not is_fixed(work_graph, item[0])), None
+        )
+        if best is None:
+            break
+        best_edge, best_hits = best
         cost = work_graph.edges[best_edge].get("cost", 1.0)
         work_graph.remove_edge(*best_edge)
 
@@ -295,8 +309,11 @@ def find_edges_cheapest_first(
             for i in range(len(path) - 1):
                 edge_hit_count[(path[i], path[i + 1])] += 1
 
+        cuttable = [item for item in edge_hit_count.items() if not is_fixed(work_graph, item[0])]
+        if not cuttable:
+            break
         best_edge, best_hits = min(
-            edge_hit_count.items(),
+            cuttable,
             key=lambda item: (
                 work_graph.edges[item[0]].get("cost", 1.0),
                 -item[1],
@@ -375,8 +392,21 @@ def find_best_edges_within_budget(
     max_steps: int = 10,
     sources: list[str] | None = None,
     max_length: int | None = None,
+    rank: str = "ratio",
 ) -> list[dict]:
-    """Жадный выбор по hits/cost с ограничением суммарной стоимости ремедиации."""
+    """
+    Жадный выбор с ограничением суммарной стоимости ремедиации.
+
+    rank: "ratio" (hits/cost), "hits" (most paths) or "cheapest" (lowest cost).
+    Immutable and protected edges are never cut.
+    """
+    rankers = {
+        "ratio": lambda hits, cost: (hits / cost, hits, -cost),
+        "hits": lambda hits, cost: (hits, -cost),
+        "cheapest": lambda hits, cost: (-cost, hits),
+    }
+    if rank not in rankers:
+        raise ValueError(f"Unknown rank: {rank!r}")
     work_graph = g.copy()
     steps_log = []
     spent = 0.0
@@ -394,17 +424,20 @@ def find_best_edges_within_budget(
 
         candidates = []
         for edge, hits in edge_hit_count.items():
-            cost = float(work_graph.edges[edge].get("cost", 1.0))
+            data = work_graph.edges[edge]
+            if data.get("immutable") or data.get("protected"):
+                continue
+            cost = float(data.get("cost", 1.0))
             if cost <= 0:
                 cost = 0.1
             if round(spent + cost, 6) <= round(max_budget, 6):
-                score = hits / cost
-                candidates.append((score, hits, -cost, edge, cost))
+                candidates.append((rankers[rank](hits, cost), edge, cost, hits))
 
         if not candidates:
             break
 
-        best_score, best_hits, _, best_edge, cost = max(candidates)
+        _, best_edge, cost, best_hits = max(candidates)
+        best_score = best_hits / cost
         relation = work_graph.edges[best_edge].get("relation", "Unknown")
         spent = round(spent + cost, 2)
         work_graph.remove_edge(*best_edge)
@@ -665,6 +698,149 @@ def find_optimal_milp_cuts(
         "optimal": bool(res.success),
         "truncated": paths.truncated,  # the optimum covers only part of the paths
     }
+
+
+def count_reaching(g: nx.DiGraph, sources, target: str, cut=()) -> int:
+    """How many of `sources` still reach `target` once the edges in `cut` are removed."""
+    if target not in g:
+        return 0
+    cut = set(cut)
+    kept = nx.subgraph_view(g, filter_edge=lambda u, v: (u, v) not in cut)
+    return len(nx.ancestors(kept, target).intersection(sources))
+
+
+def order_cuts_by_exposure(
+    g: nx.DiGraph, sources, target: str, cuts: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """
+    Order a set of cuts so that each step cuts off as many sources per unit of cost as it can,
+    and drop the cuts that change nothing: the solver stops early and may keep a spare one.
+    """
+    left = list(dict.fromkeys(cuts))
+    best = count_reaching(g, sources, target, left)
+    for edge in sorted(left, key=lambda e: -g.edges[e].get("cost", 1.0)):
+        rest = [other for other in left if other != edge]
+        if count_reaching(g, sources, target, rest) == best:
+            left = rest
+    ordered: list[tuple[str, str]] = []
+    open_now = count_reaching(g, sources, target)
+    while left:
+        after = {e: count_reaching(g, sources, target, [*ordered, e]) for e in left}
+        chosen = max(
+            left,
+            key=lambda e: ((open_now - after[e]) / max(g.edges[e].get("cost", 1.0), 1e-9), -g.edges[e].get("cost", 1.0)),
+        )
+        ordered.append(chosen)
+        left.remove(chosen)
+        open_now = after[chosen]
+    return ordered
+
+
+def find_reachability_milp_cuts(
+    g: nx.DiGraph,
+    sources: list[str],
+    target: str = "DOMAIN_ADMINS",
+    max_budget: float | None = 10.0,
+    time_limit: float = MILP_TIME_LIMIT,
+    max_cuts: int | None = None,
+) -> dict:
+    """
+    Exact budgeted edge blocking: minimise the number of `sources` that still reach `target`.
+
+    Reachability formulation, without path enumeration, so no path limit applies:
+    r[t] = 1, r[u] >= r[v] - x[u,v], sum(cost * x) <= budget, x binary, r in [0, 1].
+    `max_budget` and `max_cuts` (the number of cut edges) are limits; None means no limit.
+    Immutable and protected edges get no x. Cheaper plans are preferred among equal ones, but
+    only the number of open sources is proven optimal: proving the cost too can take far longer.
+    "optimal" means the number of open sources is proven minimal, even if the time ran out
+    before the solver stopped by itself. Otherwise there are no cuts: a plan found so far is in
+    "incumbent_edges", and "bound" is the solver's lower bound on the objective.
+    """
+    started = time.perf_counter()
+    result = {
+        "cut_edges": [], "total_cost": 0.0, "optimal": True, "solver_status": "trivial",
+        "incumbent_edges": [], "bound": None, "mip_gap": None,
+        "build_seconds": 0.0, "solve_seconds": 0.0,
+    }
+    if target not in g:
+        return result
+    # Only nodes that can reach the target matter
+    nodes = list(nx.single_source_shortest_path_length(g.reverse(copy=False), target))
+    node_index = {node: i for i, node in enumerate(nodes)}
+    edges = [(u, v) for u, v in g.edges() if u in node_index and v in node_index and u != v]
+    cuttable = [
+        e for e in edges if not (g.edges[e].get("immutable") or g.edges[e].get("protected"))
+    ]
+    if not cuttable or (max_budget is not None and max_budget <= 0):
+        return result
+
+    edge_index = {edge: i for i, edge in enumerate(cuttable)}
+    num_x = len(cuttable)
+    num_vars = num_x + len(nodes)
+    costs = np.array([float(g.edges[e].get("cost", 1.0)) for e in cuttable])
+
+    objective = np.zeros(num_vars)
+    objective[:num_x] = costs * (1e-3 / (costs.sum() + 1.0))  # tie-break, never worth a source
+    open_sources = [s for s in set(sources) if s in node_index and s != target]
+    for source in open_sources:
+        objective[num_x + node_index[source]] = 1.0
+
+    rows, cols, values = [], [], []
+    for row, (u, v) in enumerate(edges):
+        rows += [row, row]
+        cols += [num_x + node_index[u], num_x + node_index[v]]
+        values += [1.0, -1.0]
+        if (u, v) in edge_index:
+            rows.append(row)
+            cols.append(edge_index[(u, v)])
+            values.append(1.0)
+    reach = coo_array((values, (rows, cols)), shape=(len(edges), num_vars)).tocsr()
+    budget_row = np.zeros(num_vars)
+    budget_row[:num_x] = costs
+
+    lower = np.zeros(num_vars)
+    lower[num_x + node_index[target]] = 1.0
+    integrality = np.zeros(num_vars)
+    integrality[:num_x] = 1
+
+    constraints = [LinearConstraint(reach, lb=0.0, ub=np.inf)]
+    if max_budget is not None:
+        constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget) + 1e-9))
+    if max_cuts is not None:
+        cuts_row = np.zeros(num_vars)
+        cuts_row[:num_x] = 1.0
+        constraints.append(LinearConstraint(cuts_row, lb=-np.inf, ub=float(max_cuts)))
+
+    solving = time.perf_counter()
+    result["build_seconds"] = solving - started
+    res = milp(
+        c=objective,
+        integrality=integrality,
+        bounds=Bounds(lb=lower, ub=np.ones(num_vars)),
+        constraints=constraints,
+        # an absolute gap under one source, which proves a whole number of sources minimal
+        options={"time_limit": time_limit, "mip_rel_gap": 0.99 / max(len(open_sources), 1)},
+    )
+    result["solve_seconds"] = time.perf_counter() - solving
+    result["solver_status"] = res.message
+    result["optimal"] = bool(res.success)
+    result["bound"] = getattr(res, "mip_dual_bound", None)
+    result["mip_gap"] = getattr(res, "mip_gap", None)
+    if res.x is not None:
+        chosen = [i for i in range(num_x) if res.x[i] > 0.5]
+        result["incumbent_edges"] = [cuttable[i] for i in chosen]
+        if not res.success and result["bound"] is not None and np.isfinite(result["bound"]):
+            cut = set(result["incumbent_edges"])
+            kept = nx.subgraph_view(g, filter_edge=lambda u, v: (u, v) not in cut)
+            still_open = len(nx.ancestors(kept, target).intersection(open_sources))
+            affordable = max_budget is None or costs[chosen].sum() <= max_budget + 1e-6
+            affordable = affordable and (max_cuts is None or len(chosen) <= max_cuts)
+            # the tie-break adds less than 0.001 to the objective
+            result["optimal"] = bool(affordable and np.ceil(result["bound"] - 2e-3) >= still_open)
+        if result["optimal"]:
+            result["cut_edges"] = result["incumbent_edges"]
+            result["total_cost"] = round(float(costs[chosen].sum()), 4)
+    return result
 
 
 if __name__ == "__main__":

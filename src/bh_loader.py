@@ -83,6 +83,20 @@ def _normalize_target_name(name: str, target_label: str) -> str:
     return name
 
 
+def _is_disabled(item: dict[str, Any]) -> bool:
+    props = item.get("Properties") or item.get("properties") or {}
+    return str(item.get("enabled", props.get("enabled"))).lower() == "false"
+
+
+def _mark_privileged(g: nx.DiGraph, target_label: str) -> nx.DiGraph:
+    """A user who is in the target group is an administrator already: keep that membership."""
+    for user, _, data in g.in_edges(target_label, data=True):
+        if data.get("relation") == "MemberOf" and g.nodes[user].get("role") == "user":
+            g.nodes[user]["privileged"] = True
+            data["protected"] = True
+    return g
+
+
 def load_bloodhound_json(
     data: dict[str, Any],
     target_label: str = "DOMAIN_ADMINS",
@@ -108,6 +122,8 @@ def load_bloodhound_json(
                 role=str(node.get("role", "entity")),
                 owned=_extract_owned(node) if node_id != target_label else False,
             )
+            if _is_disabled(node):
+                g.nodes[node_id]["enabled"] = False
 
         for edge in data["edges"]:
             src = _normalize_target_name(str(edge["source"]), target_label)
@@ -116,7 +132,10 @@ def load_bloodhound_json(
             cost = _edge_cost(edge.get("cost", costs.get(rel, 2.5)))
             if src != dst:
                 g.add_edge(src, dst, relation=rel, cost=cost)
-        return g
+                # an edge the user says cannot be removed: the strategies never cut it
+                if any(str(edge.get(flag)).lower() == "true" for flag in ("protected", "immutable")):
+                    g.edges[src, dst]["protected"] = True
+        return _mark_privileged(g, target_label)
 
     # 2. Стандартная структура BloodHound (users / groups / computers)
     collections = [
@@ -141,6 +160,8 @@ def load_bloodhound_json(
                 role=role,
                 owned=_extract_owned(obj) if node_name != target_label else False,
             )
+            if _is_disabled(obj):
+                g.nodes[node_name]["enabled"] = False
 
             # Членство в группах / локальные админы / сессии / ACE
             for ace in obj.get("Aces") or []:
@@ -189,7 +210,7 @@ def load_bloodhound_json(
                                 node_name, user_name, relation="HasSession", cost=cost
                             )
 
-    return g
+    return _mark_privileged(g, target_label)
 
 
 def parse_uploaded_json_bytes(raw_bytes: bytes) -> dict[str, Any]:

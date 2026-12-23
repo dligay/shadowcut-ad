@@ -82,7 +82,7 @@ def test_upload_with_hostile_names_stays_out_of_markdown(lang):
     raw = json.dumps(export).encode()
     at.file_uploader(key="bh_json_uploader").upload("x.json", raw, "application/json").run()
     assert not at.exception
-    assert _metrics(at)[0] == "1"
+    assert _metrics(at)[:2] == ["1 \u2192 0", "1"]
     assert t(lang, "demo_scripts") not in [w.value for w in at.warning]
     for element in [*at.markdown, *at.caption, *at.info, *at.warning, *at.subheader]:
         assert not any(name in element.value for name in evil)
@@ -91,13 +91,13 @@ def test_upload_with_hostile_names_stays_out_of_markdown(lang):
 def test_budget_changes_kpis_and_scripts():
     at = _run("en")
     at.multiselect[0].set_value([]).run()
-    assert _metrics(at) == ["14", "0", "2 / 4", "9"]
+    assert _metrics(at) == ["10 \u2192 0", "14", "0", "2 / 4", "9"]
     assert _edges_in_script(at) == 2
 
     at.toggle(key="use_budget_toggle").set_value(True).run()
     at.slider(key="max_budget_slider").set_value(4.0).run()
     assert not at.exception
-    assert _metrics(at) == ["14", "2", "1 / 4", "4 / 4"]
+    assert _metrics(at)[1:] == ["14", "2", "1 / 4", "4 / 4"]
     assert _edges_in_script(at) == 1
     assert "Write-Host ('  [MANUAL ACL REVIEW REQUIRED]" in at.code[0].value  # relation is known
 
@@ -191,8 +191,16 @@ def test_export_follows_the_chosen_plan(lang, downloads):
     at.multiselect[0].set_value([]).run()
     at.slider(key="max_cuts_slider").set_value(1).run()
 
+    # With one cut the solver's plan exposes fewer accounts, so it is offered first
+    default = _export(at, downloads)
+    reach_edges = [s["edge"] for s in _expected_steps("reach")]
+    assert at.segmented_control(key=f"plan_{lang}").value == "reach"
+    assert _edges_csv(default["shadowcut_plan.csv"]) == reach_edges
+
+    at.segmented_control(key=f"plan_{lang}").set_value("shadowcut")
     shadow = _export(at, downloads)
     shadow_edges = [s["edge"] for s in _expected_steps("shadowcut")]
+    assert shadow_edges != reach_edges
     assert _edges_csv(shadow["shadowcut_plan.csv"]) == shadow_edges
     assert _edges_json(shadow["shadowcut_report.json"]) == shadow_edges
 
@@ -233,11 +241,10 @@ def test_milp_control_is_disabled_past_the_path_limit(lang, monkeypatch, downloa
     _export(at, downloads)
 
     monkeypatch.setattr(service, "MAX_EXACT_PATHS", 5)
-    shadow = _export(at, downloads)
-    control = at.segmented_control(key=f"plan_{lang}_off")
-    assert control.disabled and control.value == "shadowcut"
+    fallback = _export(at, downloads)
+    assert at.segmented_control(key=f"plan_{lang}").value == "reach"  # needs no path list
     assert t(lang, "milp_off", n=14, limit=5) in [i.value for i in at.info]
-    assert _edges_csv(shadow["shadowcut_plan.csv"]) == [s["edge"] for s in _expected_steps("shadowcut")]
+    assert _edges_csv(fallback["shadowcut_plan.csv"]) == [s["edge"] for s in _expected_steps("reach")]
 
     monkeypatch.setattr(service, "MAX_EXACT_PATHS", 1500)
     exact = _export(at, downloads)
@@ -256,3 +263,14 @@ def test_chosen_plan_survives_language_switch(downloads):
     switched = _export(at, downloads)
     assert at.segmented_control(key="plan_ru").value == "milp"
     assert _edges_csv(switched["shadowcut_plan.csv"]) == [s["edge"] for s in _expected_steps("milp")]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_accounts_already_privileged_are_listed_not_counted(lang):
+    export = {
+        "nodes": [{"id": "DOMAIN ADMINS@CORP"}],
+        "edges": [{"source": "u@CORP", "target": "DOMAIN ADMINS@CORP", "relation": "MemberOf"}],
+    }
+    at = _run(lang, "file")
+    at.file_uploader(key="bh_json_uploader").upload("x.json", json.dumps(export).encode(), "application/json").run()
+    assert not at.exception

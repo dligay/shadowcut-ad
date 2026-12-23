@@ -48,6 +48,15 @@ LEGACY_LOCAL_GROUPS = {
 }
 # SYSTEM, SELF, CREATOR OWNER, OWNER RIGHTS are not principals an attacker can become
 _PSEUDO_SIDS = ("S-1-5-18", "S-1-5-10", "S-1-3-0", "S-1-3-4")
+# Groups nobody is added to or removed from, written as "DOMAIN.NAME-S-1-5-11"
+_AUTHENTICATED_USERS, _EVERYONE = "-S-1-5-11", "-S-1-1-0"
+_WELL_KNOWN = {_AUTHENTICATED_USERS: "AUTHENTICATED USERS", _EVERYONE: "EVERYONE"}
+# Domain Users, Domain Guests, Domain Computers: the default primary groups
+_DEFAULT_PRIMARY = ("-513", "-514", "-515")
+# Tier 0 groups: Domain Admins, Domain Controllers, Schema Admins, Enterprise Admins of a domain,
+# and BUILTIN Administrators, Account, Server, Print and Backup Operators
+_TIER0_DOMAIN = ("-512", "-516", "-518", "-519")
+_TIER0_BUILTIN = tuple(f"S-1-5-32-{rid}" for rid in (544, 548, 549, 550, 551))
 
 
 class UploadError(ValueError):
@@ -162,10 +171,10 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         uses[name.upper()] = uses.get(name.upper(), 0) + 1
 
     def is_target(sid: str) -> bool:
-        # Domain Admins, Enterprise Admins, BUILTIN\Administrators, the domain and its DCs
-        if sid.startswith("S-1-5-21-") and sid.endswith(("-512", "-519")):
+        # Privileged groups, the domain and its DCs
+        if sid.startswith("S-1-5-21-") and sid.endswith(_TIER0_DOMAIN):
             return True
-        if sid.endswith("S-1-5-32-544"):
+        if sid.endswith(_TIER0_BUILTIN):
             return True
         role = objects.get(sid, ("",))[0]
         name = names.get(sid, "")
@@ -178,7 +187,9 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
     def node(sid: str) -> str:
         if is_target(sid):
             return target_label
-        name = names.get(sid, sid)
+        name = names.get(sid) or next(
+            (f"{label}@{sid[:-len(end)]}" for end, label in _WELL_KNOWN.items() if sid.endswith(end)), sid
+        )
         # A shared name would merge two principals and invent paths
         return sid if uses.get(name.upper(), 0) > 1 or name == target_label else name
 
@@ -188,8 +199,11 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         if not is_target(sid):
             owned = _extract_owned({"owned": obj.get("owned"), "Properties": _properties(obj)})
             g.add_node(node(sid), role=role, owned=owned)
+            if _properties(obj).get("enabled") is False:  # cannot be where an attack starts
+                g.nodes[node(sid)]["enabled"] = False
 
     seen: set[tuple[str, str, str]] = set()  # a list scan is quadratic on collapsed edges
+    well_known: set[str] = set()  # the built-in groups that some right or group refers to
 
     def link(src_sid: Any, dst_sid: Any, relation: str) -> None:
         src_sid, dst_sid = _sid(src_sid), _sid(dst_sid)
@@ -201,6 +215,18 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         if (src_sid, dst_sid, relation) in seen:
             return
         seen.add((src_sid, dst_sid, relation))
+        if src_sid.endswith(tuple(_WELL_KNOWN)):
+            well_known.add(src_sid)
+        # An account that is in a privileged group itself: an administrator, not a way to become one
+        privileged = (
+            dst == target_label
+            and relation in ("MemberOf", "PrimaryGroup")
+            and objects.get(src_sid, ("",))[0] == "user"
+        )
+        # A link that no plan may cut
+        fixed = privileged or dst_sid.endswith(tuple(_WELL_KNOWN)) or (
+            relation == "PrimaryGroup" and dst_sid.endswith(_DEFAULT_PRIMARY)
+        )
         grant = {
             "relation": relation,
             "src": names.get(src_sid, src_sid),
@@ -211,10 +237,19 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         cost = DEFAULT_RELATION_COST.get(relation, 2.5)
         if not g.has_edge(src, dst):
             g.add_edge(src, dst, relation=relation, cost=cost, grants=[grant])
+            if fixed:
+                g.edges[src, dst]["immutable"] = True
+            if privileged:
+                g.nodes[src]["privileged"] = True
             return
         data = g.edges[src, dst]
         data["grants"].append(grant)  # cutting the edge means removing every one of these
-        if cost > data["cost"]:
+        if fixed:
+            data["immutable"] = True
+        if privileged:  # the membership is why the link stays, so it names the link
+            g.nodes[src]["privileged"] = True
+            data.update(relation=relation, cost=cost)
+        elif cost > data["cost"] and not (dst == target_label and g.nodes[src].get("privileged")):
             data.update(relation=relation, cost=cost)
 
     for sid, (role, obj) in objects.items():
@@ -225,7 +260,33 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
             _add_principal_edges(sid, role, obj, link)
         if role == "computer":
             _add_computer_edges(sid, obj, link)
+    _link_well_known(objects, g, node, link, well_known)
     return g
+
+
+def _link_well_known(objects: dict, g: nx.DiGraph, node, link, well_known: set[str]) -> None:
+    """
+    Membership that is in no file, added as BloodHound does: Domain Users and Domain Computers
+    are Authenticated Users, and those are Everyone. Only for groups that something refers to.
+    """
+    domains: dict[str, str] = {}  # NAME -> SID, from whatever object of the domain tells both
+    for sid, (role, obj) in objects.items():
+        props = _properties(obj)
+        own_name = str(props.get("name") or "")
+        name = own_name if role == "domain" else props.get("domain") or own_name.partition("@")[2]
+        domain_sid = sid if role == "domain" else sid.rsplit("-", 1)[0]
+        if name and domain_sid.startswith("S-1-5-21-"):
+            domains[str(name).upper()] = domain_sid
+
+    for sid in [s for s in well_known if s.endswith(_EVERYONE)]:
+        authenticated = sid[: -len(_EVERYONE)] + _AUTHENTICATED_USERS
+        link(authenticated, sid, "MemberOf")
+        well_known.add(authenticated)
+    for sid in [s for s in well_known if s.endswith(_AUTHENTICATED_USERS)]:
+        domain_sid = domains.get(sid[: -len(_AUTHENTICATED_USERS)])
+        for rid in ("-513", "-515"):
+            if domain_sid and node(domain_sid + rid) in g:
+                link(domain_sid + rid, sid, "MemberOf")
 
 
 def _add_aces(sid: str, role: str, obj: dict, link) -> None:

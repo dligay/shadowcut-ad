@@ -3,7 +3,7 @@
 from collections import Counter
 import networkx as nx
 
-from src.hardener import _without, get_all_simple_paths_to_target
+from src.hardener import _without, get_all_simple_paths_to_target, is_fixed
 
 try:
     from sklearn.ensemble import RandomForestRegressor
@@ -177,7 +177,9 @@ def find_edges_ml_ranked(
             for i in range(len(path) - 1):
                 edge_hits[(path[i], path[i + 1])] += 1
 
-        candidates = list(edge_hits.keys())
+        candidates = [edge for edge in edge_hits if not is_fixed(work_graph, edge)]
+        if not candidates:
+            break
         ranker = EdgeImpactRanker(random_state=42 + step).fit_from_graph(
             work_graph, target=target
         )
