@@ -22,6 +22,8 @@ One account usually has several ways in, so most of its paths can go while the a
 python -m experiments.app_vs_reachability
 ```
 
+The same shows on [BloodHound's sample data](https://bloodhound.specterops.io/get-started/quickstart/ce-ingest-sample-data), where 25 of 92 accounts can reach Tier-0. With four cuts the greedy `hits/cost` rule removes 106 of 260 attack paths (41%) and cuts off 3 of those accounts. The exact solver cuts off 8 with the same number of cuts.
+
 ## How far are simple rules from optimal?
 
 ![Mean gap to the optimum against the budget](docs/gap_vs_budget.png)
@@ -107,13 +109,13 @@ Budgeted blocking measured by disconnected sources, against an exact MILP that e
 
 ## SharpHound input
 
-Written against the SharpHoundCommon and BloodHound sources and tested only on synthetic fixtures. **It has not been validated on a real export yet.**
+Written against the SharpHoundCommon and BloodHound sources. Tested on synthetic fixtures and on BloodHound's official sample data (three domains, format version 6). **It has not been checked against an export of a real directory.**
 
 - **Reads:** users, groups, computers and domains from `{"meta", "data"}` files or zips, in memory.
 - **Edges:** group and primary-group membership; sessions; local Administrators, RDP, DCOM and Remote Management groups; delegation (constrained, resource-based, unconstrained); SID history; gMSA/sMSA password reads; ACEs granting control of users, groups, computers or the domain; DCSync (`GetChanges` and `GetChangesAll` on the same principal).
 - **Built-in membership:** as BloodHound does, Domain Users and Domain Computers are added to Authenticated Users, and that to Everyone, when a right refers to these groups. These links and the default primary groups are never cut.
-- **Target:** `DOMAIN_ADMINS` stands for Domain Admins (RID 512), Domain Controllers (516), Schema Admins (518), Enterprise Admins (519), `BUILTIN` Administrators, Account, Server, Print and Backup Operators, the domain object and writable domain controllers.
-- **Administrators:** a user's own membership in one of these groups is never cut. Such accounts are listed, not counted as exposed. A group nested in a privileged group can be cut.
+- **Target:** `DOMAIN_ADMINS` stands for Domain Admins (RID 512), Domain Controllers (516), Schema Admins (518), Enterprise Admins (519), `BUILTIN` Administrators, Account, Server, Print and Backup Operators, the domain object and writable domain controllers. All domains of an upload share this one target.
+- **Administrators:** a user's own membership in one of these groups is never cut. Such accounts are listed, not counted as exposed. A path ends at such an account: its other rights are not searched. A group nested in a privileged group can be cut.
 - **Disabled accounts** are not counted as entry points; their links stay, since a disabled account can be enabled again.
 - **Skipped:** GPOs, OUs and inheritance, ADCS, trusts, user rights assignments, `SPNTargets`, `WriteGPLink`, and BloodHound's post-processed edges.
 - `CanRDP` is derived from Remote Desktop Users membership only, so it can overstate access.

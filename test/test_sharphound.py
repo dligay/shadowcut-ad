@@ -13,7 +13,7 @@ from src.hardener import find_best_edges_to_cut
 from src.i18n import t
 from src.remediation_gen import generate_remediation_scripts
 from src.service import analyze
-from src.sharphound import UploadError, load_uploads
+from src.sharphound import UploadError, load_sharphound, load_uploads
 from src.ui import sidebar
 from test_ui import _run
 
@@ -505,3 +505,33 @@ def test_simple_format_knows_disabled_accounts_and_administrators():
     result = analyze(load_bloodhound_json(export))
     assert result.accounts == ["ann"] and result.privileged == ["admin"]
     assert [step["edge"] for step in result.reach_plan] == ["ann -> admin"]
+
+
+@pytest.mark.parametrize("admin_of_dc_first", [True, False])
+def test_an_administrators_link_is_named_by_the_membership(admin_of_dc_first):
+    groups = _doc("groups", _obj(DA, "DOMAIN ADMINS@EXAMPLE.TEST", Members=_ref(ALICE)))
+    computers = _doc("computers", _obj(PC, P, IsDC=True, LocalGroups=[
+        {"ObjectIdentifier": f"{PC}-544", **_results(*_ref(ALICE))}]))  # fmt: skip
+    docs = [computers, groups] if admin_of_dc_first else [groups, computers]
+    g = load_sharphound([json.loads(d) for d in (_doc("users", _obj(ALICE, A)), *docs)])
+    edge = g.edges[A, T]
+    assert edge["relation"] == "MemberOf" and edge["immutable"]
+    assert {grant["relation"] for grant in edge["grants"]} == {"MemberOf", "AdminTo"}
+
+
+def test_no_plan_cuts_the_other_rights_of_an_administrator():
+    export = {
+        "nodes": [{"id": "admin", "role": "user"}, {"id": "ann", "role": "user"}],
+        "edges": [{"source": "admin", "target": "DOMAIN ADMINS@CORP", "relation": "MemberOf"},
+                  {"source": "admin", "target": "keys", "relation": "MemberOf"},
+                  {"source": "keys", "target": "DOMAIN ADMINS@CORP", "relation": "AdminTo"},
+                  {"source": "ann", "target": "pc", "relation": "AdminTo"},
+                  {"source": "pc", "target": "admin", "relation": "HasSession"}],
+    }  # fmt: skip
+    g = load_bloodhound_json(export)
+    result = analyze(g, max_cuts=4)
+    # One path per way to become the administrator, none that goes on from there
+    assert sorted(result.initial_paths) == [["ann", "pc", "admin", T], ["keys", T], ["pc", "admin", T]]
+    for name in ("shadowcut", "milp", "reach"):
+        assert "admin -> keys" not in [step["edge"] for step in result.steps(name)]
+    assert g.has_edge("admin", "keys")  # the graph given to analyze() is left as it was

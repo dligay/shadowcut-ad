@@ -246,9 +246,10 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         data["grants"].append(grant)  # cutting the edge means removing every one of these
         if fixed:
             data["immutable"] = True
-        if privileged:
+        if privileged:  # the membership is why the link stays, so it names the link
             g.nodes[src]["privileged"] = True
-        if cost > data["cost"]:
+            data.update(relation=relation, cost=cost)
+        elif cost > data["cost"] and not (dst == target_label and g.nodes[src].get("privileged")):
             data.update(relation=relation, cost=cost)
 
     for sid, (role, obj) in objects.items():

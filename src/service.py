@@ -291,6 +291,19 @@ def _separating_cut(
     return cut
 
 
+def _without_detours(graph: nx.DiGraph, target: str) -> nx.DiGraph:
+    """
+    An account that is in the target group is the end of a path: its other rights lead nowhere
+    new, and a cut among them would protect nobody.
+    """
+    if target not in graph:
+        return graph
+    admins = {node for node in graph.predecessors(target) if graph.nodes[node].get("privileged")}
+    if not admins:
+        return graph
+    return nx.subgraph_view(graph, filter_edge=lambda u, v: u not in admins or v == target).copy()
+
+
 def _within_budget(plan: list[dict], max_budget: float | None) -> list[dict]:
     """Baselines ignore budgets, so stop each one at the first cut it cannot afford."""
     if max_budget is None:
@@ -317,6 +330,7 @@ def analyze(
     `plan` is the ShadowCut plan to act on and always respects max_cuts and max_budget.
     Empty or missing sources means all nodes.
     """
+    graph = _without_detours(graph, target)
     scope = sources or None
     if scope is None and not all(_can_be_entry(graph, node) for node in graph):
         scope = [node for node in graph if _can_be_entry(graph, node)]
