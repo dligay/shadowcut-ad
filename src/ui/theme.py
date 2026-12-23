@@ -11,8 +11,8 @@ h3 { font-size: 1.05rem !important; padding: 0 0 0.25rem !important; }
 [data-testid="stMetricValue"] { font-size: 1.6rem; }
 [class*="st-key-card_"] { background: #0D0D0D; }
 [data-testid="stSidebar"] [data-testid="stButtonGroup"] button { padding: 0 0.4rem !important; }
-.st-key-kpi_alert [data-testid="stMetric"] { border-color: #DC2626; }
-.st-key-kpi_alert [data-testid="stMetricValue"] { color: #EF4444; }
+[class*="st-key-kpi_alert"] [data-testid="stMetric"] { border-color: #DC2626; }
+[class*="st-key-kpi_alert"] [data-testid="stMetricValue"] { color: #EF4444; }
 </style>
 """
 

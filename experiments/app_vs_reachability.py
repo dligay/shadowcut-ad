@@ -1,7 +1,7 @@
 """
-The app's plan against the reachability solver for the same money.
+The path-based ShadowCut plan against the reachability solver for the same money.
 
-The app ranks edges on a list of paths; on larger graphs that list is cut short. Here both plans
+ShadowCut ranks edges on a list of paths; on larger graphs that list is cut short. Here both plans
 are scored by how many users and computers can still reach DOMAIN_ADMINS.
 
     python -m experiments.app_vs_reachability
@@ -51,15 +51,15 @@ def main(seeds: range = range(1, 11), max_cuts: int = 10) -> None:
         rows.append((1 - app / before, 1 - best / before, paths, exact["optimal"]))
         print(
             f"seed={seed} nodes={g.number_of_nodes()} budget={analysis.total_cost:g}: "
-            f"reaching {before}, after the app's plan {app}, after the solver's {best} "
-            f"(proven={exact['optimal']}); the app reports {paths:.0%} of paths removed",
+            f"reaching {before}, after the ShadowCut plan {app}, after the solver's {best} "
+            f"(proven={exact['optimal']}); by paths it reports {paths:.0%} removed",
             flush=True,
         )
 
     app, best, paths, proven = zip(*rows)
     print(
-        f"mean share cut off: app {statistics.mean(app):.0%}, solver {statistics.mean(best):.0%}; "
-        f"paths removed as the app reports: {statistics.mean(paths):.0%}; "
+        f"mean share cut off: ShadowCut {statistics.mean(app):.0%}, solver {statistics.mean(best):.0%}; "
+        f"ShadowCut paths removed: {statistics.mean(paths):.0%}; "
         f"proven optimal {sum(proven)}/{len(rows)}"
     )
 

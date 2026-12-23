@@ -1,12 +1,24 @@
 """Streamlit entry point. Inputs live in src/ui/sidebar.py, output in src/ui/views.py."""
 
+import pickle
+
+import networkx as nx
 import streamlit as st
 
+from src import hardener, service
 from src.i18n import t
-from src.service import analyze
 from src.ui import views
 from src.ui.sidebar import current_lang, render_sidebar
 from src.ui.theme import apply_theme
+
+
+@st.cache_data(max_entries=4, show_spinner=False, hash_funcs={nx.DiGraph: pickle.dumps})
+def _analyze(graph, target, sources, max_cuts, max_budget, limits):
+    """On a large graph the solvers take seconds, and every click reruns this script."""
+    return service.analyze(
+        graph, target=target, sources=sources, max_cuts=max_cuts, max_budget=max_budget
+    )
+
 
 st.set_page_config(page_title="ShadowCut-AD", layout="wide", initial_sidebar_state="expanded")
 apply_theme()
@@ -19,12 +31,13 @@ if settings.data.graph is None:
     views.render_no_data(settings, lang)
     st.stop()
 
-analysis = analyze(
+analysis = _analyze(
     settings.data.graph,
-    target=settings.target,
-    sources=settings.owned,
-    max_cuts=settings.max_cuts,
-    max_budget=settings.max_budget,
+    settings.target,
+    settings.owned,
+    settings.max_cuts,
+    settings.max_budget,
+    limits=(service.MAX_EXACT_PATHS, hardener.MAX_PATHS),
 )
 if not analysis.initial_paths:
     if analysis.truncated:  # nothing found within the limits is not the same as no paths

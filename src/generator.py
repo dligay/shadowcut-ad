@@ -62,6 +62,11 @@ def generate_synthetic_ad_graph(
                 cost=round(rng.uniform(1.0, 5.0), 2),
             )
 
+    for role, names in (("user", users), ("group", groups), ("computer", computers)):
+        for name in names:
+            if name in g:  # set after the edges, so the order of nodes stays as it was
+                g.nodes[name]["role"] = role
+
     # Детерминированно помечаем начальные скомпрометированные узлы (owned=True)
     nx.set_node_attributes(g, False, "owned")
     if num_owned > 0:

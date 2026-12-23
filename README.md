@@ -1,8 +1,8 @@
 # ShadowCut-AD
 
-**Find the cheapest Active Directory fixes that cut off every privilege-escalation path to Domain Admins, then get reviewable PowerShell to apply them.**
+**Decide which Active Directory links to remove so that the fewest users and computers can still reach Domain Admins, then get reviewable PowerShell to do it.**
 
-ShadowCut-AD takes a BloodHound/SharpHound collection (or a synthetic graph), enumerates attack paths from compromised principals to Tier-0, and chooses which edges to remove under a remediation budget. It compares fast greedy heuristics, a RandomForest ranker and an exact MILP solver on the same paths, and generates `remediate.ps1` / `rollback.ps1` that default to `-WhatIf`. The tool never touches a live domain.
+ShadowCut-AD takes a BloodHound/SharpHound collection (or a synthetic graph) and chooses which edges to remove under a limit on the number of cuts and on their cost. It counts how many accounts can still reach Tier-0, asks an exact solver for the plan that leaves the fewest, compares it with greedy rules that work on listed attack paths, and generates `remediate.ps1` / `rollback.ps1` that default to `-WhatIf`. The tool never touches a live domain.
 
 ![tests](https://github.com/dligay/shadowcut-ad/actions/workflows/tests.yml/badge.svg)
 
@@ -10,7 +10,17 @@ ShadowCut-AD takes a BloodHound/SharpHound collection (or a synthetic graph), en
 
 ## Why
 
-Attack-path tools show *what is exploitable*. Defenders still need to decide *what to fix first* when every fix costs effort and some links cannot be removed. ShadowCut-AD treats this as cost-weighted edge interdiction: sever all paths from `owned` nodes to `DOMAIN_ADMINS` at minimum total cost, and report how far each heuristic is from the optimum.
+Attack-path tools show *what is exploitable*. Defenders still need to decide *what to fix first* when every fix costs effort and some links cannot be removed. ShadowCut-AD treats this as budgeted edge interdiction: within the limits, leave as few accounts as possible with a way to `DOMAIN_ADMINS`, and report how far simpler rules are from that.
+
+## Closed paths are not protected accounts
+
+An earlier version of the app ranked links by the attack paths they break per unit of cost. On 10 synthetic graphs of about 1,450 nodes with administrator sessions on 25 servers, that plan reported **96% of attack paths removed**, while it cut off only **64%** of the users and servers that could reach Domain Admins. The exact solver, with the same budget, cut off **83%** (proven optimal in all 10).
+
+One account usually has several ways in, so most of its paths can go while the account stays exposed. The app now shows the number of exposed accounts first, and offers the solver's plan whenever it leaves fewer of them than the greedy one.
+
+```bash
+python -m experiments.app_vs_reachability
+```
 
 ## How far are simple rules from optimal?
 
@@ -26,13 +36,15 @@ Method, scalability and limits: [experiments/RESULTS.md](experiments/RESULTS.md)
 
 ## Features
 
-- **Graph sources:** SharpHound JSON files and zips, flat `{users, groups, computers}` and `{nodes, edges}` exports, plus a seeded synthetic generator for experiments. In `{nodes, edges}` an edge marked `"protected": true` is never cut.
-- **Strategies, all scored on the same path set:**
+- **Graph sources:** SharpHound JSON files and zips, flat `{users, groups, computers}` and `{nodes, edges}` exports, plus a seeded synthetic generator for experiments. In `{nodes, edges}` an edge marked `"protected": true` is never cut, and a node marked `"enabled": false` is not counted as an entry point.
+- **Accounts exposed:** how many users and computers can reach the target before and after each step of a plan. Without selected compromised nodes, disabled accounts and accounts already in a privileged group are left out; the latter are listed for review.
+- **Fewest exposed accounts:** an exact reachability solver (MILP, no path enumeration) under the same limits. It also works when the path list is cut short.
+- **Path-based strategies, all scored on the same path set:**
   - *ShadowCut* greedy, picks edges by `paths severed / remediation cost`.
   - *Baseline Hits* (unweighted) and *Baseline Cheapest*.
   - *Budgeted* greedy with a cumulative cost cap.
   - *Exact MILP* (`scipy.optimize.milp`) that respects protected edges and the budget.
-  - *Surrogate ranker*, a RandomForest over structural edge features.
+  - *Surrogate ranker*, an experiment: a RandomForest that imitates the greedy choice from structural edge features.
 - **Choke points:** ranks the nodes that sit on the most attack paths.
 - **Honest limits:** path search is bounded. When it truncates, the UI and CLI say so rather than reporting partial percentages as complete.
 - **Remediation output:** `remediate.ps1` and `rollback.ps1` (reverse order, ACL backup hints, `-WhatIf` by default), plus CSV and JSON reports. Graph data reaches PowerShell only through a single escaping function and scripts are saved as UTF-8 with BOM.
@@ -59,23 +71,11 @@ python -m pytest -q
 
 ## Benchmark
 
-Synthetic graphs: 15 fixed seeds, about 40 nodes, 50 edges and 59 attack paths each, paths up to 3 steps.
-
 ```bash
 python -m src.benchmark --steps 3 --include-exact
 ```
 
-| Strategy | Reduction (%) | Total cost | Gap to optimum (%) | Runtime (ms) |
-|---|---:|---:|---:|---:|
-| ShadowCut (`hits/cost`) | 99.4 ± 2.2 | 5.71 ± 1.06 | 0.56 ± 2.15 | 0.36 |
-| Baseline Hits (unweighted) | 100.0 ± 0.0 | 5.00 ± 0.00 | 0.0 | 0.32 |
-| Baseline Cheapest | 10.8 ± 5.0 | 3.27 ± 0.14 | 89.16 ± 4.96 | 0.47 |
-| Surrogate Ranker (RandomForest) | 100.0 ± 0.0 | 5.66 ± 0.99 | 0.0 | 30.0 |
-| **Exact MILP** | 100.0 ± 0.0 | 5.00 ± 0.00 | 0.0 | 6.3 |
-
-Gap is `max(0, (cut_MILP - cut_strategy) / cut_MILP) * 100` measured in severed paths.
-
-**Read this with the caveat:** the generator routes all Tier-0 paths through one `DC_01 -> DOMAIN_ADMINS` edge, so the unweighted baseline wins trivially. These numbers show the harness and the relative cost of each method, not how the heuristics behave on a real multi-DC forest. Timings are from a single dev laptop.
+Runs every path-based strategy on 15 seeded synthetic graphs and reports severed paths, cost, gap to the path optimum and runtime. On the default graphs it says little: the generator routes all Tier-0 paths through one `DC_01 -> DOMAIN_ADMINS` edge, so simply counting paths reaches the optimum. The comparisons that do separate the methods are above and in [experiments/](experiments/RESULTS.md).
 
 ### Choke points vs exact MILP under a tight budget
 
@@ -112,7 +112,9 @@ Written against the SharpHoundCommon and BloodHound sources and tested only on s
 - **Reads:** users, groups, computers and domains from `{"meta", "data"}` files or zips, in memory.
 - **Edges:** group and primary-group membership; sessions; local Administrators, RDP, DCOM and Remote Management groups; delegation (constrained, resource-based, unconstrained); SID history; gMSA/sMSA password reads; ACEs granting control of users, groups, computers or the domain; DCSync (`GetChanges` and `GetChangesAll` on the same principal).
 - **Built-in membership:** as BloodHound does, Domain Users and Domain Computers are added to Authenticated Users, and that to Everyone, when a right refers to these groups. These links and the default primary groups are never cut.
-- **Target:** `DOMAIN_ADMINS` stands for Domain Admins (RID 512), Enterprise Admins (519), `BUILTIN\Administrators`, the domain object and writable domain controllers.
+- **Target:** `DOMAIN_ADMINS` stands for Domain Admins (RID 512), Domain Controllers (516), Schema Admins (518), Enterprise Admins (519), `BUILTIN` Administrators, Account, Server, Print and Backup Operators, the domain object and writable domain controllers.
+- **Administrators:** a user's own membership in one of these groups is never cut. Such accounts are listed, not counted as exposed. A group nested in a privileged group can be cut.
+- **Disabled accounts** are not counted as entry points; their links stay, since a disabled account can be enabled again.
 - **Skipped:** GPOs, OUs and inheritance, ADCS, trusts, user rights assignments, `SPNTargets`, `WriteGPLink`, and BloodHound's post-processed edges.
 - `CanRDP` is derived from Remote Desktop Users membership only, so it can overstate access.
 - A link carrying several rights costs as much as its most expensive right, and cutting it removes all of them.
@@ -120,7 +122,8 @@ Written against the SharpHoundCommon and BloodHound sources and tested only on s
 
 ## Limitations
 
-- Path enumeration is exponential in the worst case. Search is bounded by `max_steps` and `max_paths`, so dense enterprise graphs may be truncated.
+- Path enumeration is exponential in the worst case. Search is bounded by `max_steps` and `max_paths`, so dense enterprise graphs may be truncated. The exposed-account counts and the solver do not depend on it.
+- The solver has a 10 s limit. On a synthetic graph of 17,000 nodes with 200 administrator sessions it did not finish; the app says so and keeps the greedy plan.
 - The model is a static snapshot with fixed edge costs. It does not model attacker timing or defender detection.
 - The surrogate ranker is trained on the current graph's own path hits, not on an offline corpus of optimal solutions.
 - Costs are heuristic weights by relation type. Calibrate them for your environment before acting on a plan.
@@ -130,7 +133,7 @@ Written against the SharpHoundCommon and BloodHound sources and tested only on s
 ```text
 app.py                  Streamlit entry point
 src/service.py          analyze(): one entry point for every strategy
-src/hardener.py         path enumeration, greedy, budgeted and MILP cutting, choke points
+src/hardener.py         path enumeration, greedy, budgeted and MILP cutting, reachability solver, choke points
 src/sharphound.py       SharpHound files and zips
 src/bh_loader.py        BloodHound JSON normalizer
 src/generator.py        synthetic AD graphs
@@ -138,7 +141,7 @@ src/benchmark.py        multi-seed benchmark and optimality gap
 src/ml_ranker.py        RandomForest edge ranker
 src/remediation_gen.py  PowerShell remediation/rollback generator
 src/ui/, src/i18n.py    interface and en/ru strings
-experiments/            budgeted blocking experiments (not used by the app)
+experiments/            budgeted blocking experiments
 launcher/               Windows launcher
 ai_supply_chain/        separate static scanner for AI model artifacts
 test/                   pytest suite

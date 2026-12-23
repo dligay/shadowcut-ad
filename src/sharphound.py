@@ -53,6 +53,10 @@ _AUTHENTICATED_USERS, _EVERYONE = "-S-1-5-11", "-S-1-1-0"
 _WELL_KNOWN = {_AUTHENTICATED_USERS: "AUTHENTICATED USERS", _EVERYONE: "EVERYONE"}
 # Domain Users, Domain Guests, Domain Computers: the default primary groups
 _DEFAULT_PRIMARY = ("-513", "-514", "-515")
+# Tier 0 groups: Domain Admins, Domain Controllers, Schema Admins, Enterprise Admins of a domain,
+# and BUILTIN Administrators, Account, Server, Print and Backup Operators
+_TIER0_DOMAIN = ("-512", "-516", "-518", "-519")
+_TIER0_BUILTIN = tuple(f"S-1-5-32-{rid}" for rid in (544, 548, 549, 550, 551))
 
 
 class UploadError(ValueError):
@@ -167,10 +171,10 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         uses[name.upper()] = uses.get(name.upper(), 0) + 1
 
     def is_target(sid: str) -> bool:
-        # Domain Admins, Enterprise Admins, BUILTIN\Administrators, the domain and its DCs
-        if sid.startswith("S-1-5-21-") and sid.endswith(("-512", "-519")):
+        # Privileged groups, the domain and its DCs
+        if sid.startswith("S-1-5-21-") and sid.endswith(_TIER0_DOMAIN):
             return True
-        if sid.endswith("S-1-5-32-544"):
+        if sid.endswith(_TIER0_BUILTIN):
             return True
         role = objects.get(sid, ("",))[0]
         name = names.get(sid, "")
@@ -195,6 +199,8 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         if not is_target(sid):
             owned = _extract_owned({"owned": obj.get("owned"), "Properties": _properties(obj)})
             g.add_node(node(sid), role=role, owned=owned)
+            if _properties(obj).get("enabled") is False:  # cannot be where an attack starts
+                g.nodes[node(sid)]["enabled"] = False
 
     seen: set[tuple[str, str, str]] = set()  # a list scan is quadratic on collapsed edges
     well_known: set[str] = set()  # the built-in groups that some right or group refers to
@@ -211,8 +217,14 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
         seen.add((src_sid, dst_sid, relation))
         if src_sid.endswith(tuple(_WELL_KNOWN)):
             well_known.add(src_sid)
-        # A link that cannot be removed: no plan may cut it
-        fixed = dst_sid.endswith(tuple(_WELL_KNOWN)) or (
+        # An account that is in a privileged group itself: an administrator, not a way to become one
+        privileged = (
+            dst == target_label
+            and relation in ("MemberOf", "PrimaryGroup")
+            and objects.get(src_sid, ("",))[0] == "user"
+        )
+        # A link that no plan may cut
+        fixed = privileged or dst_sid.endswith(tuple(_WELL_KNOWN)) or (
             relation == "PrimaryGroup" and dst_sid.endswith(_DEFAULT_PRIMARY)
         )
         grant = {
@@ -227,11 +239,15 @@ def load_sharphound(documents: list[dict], target_label: str = "DOMAIN_ADMINS") 
             g.add_edge(src, dst, relation=relation, cost=cost, grants=[grant])
             if fixed:
                 g.edges[src, dst]["immutable"] = True
+            if privileged:
+                g.nodes[src]["privileged"] = True
             return
         data = g.edges[src, dst]
         data["grants"].append(grant)  # cutting the edge means removing every one of these
         if fixed:
             data["immutable"] = True
+        if privileged:
+            g.nodes[src]["privileged"] = True
         if cost > data["cost"]:
             data.update(relation=relation, cost=cost)
 

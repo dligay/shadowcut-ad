@@ -17,7 +17,7 @@ from src.hardener import compute_node_risk_features
 from src.i18n import t
 from src.remediation_gen import SCRIPT_ENCODING, generate_remediation_scripts
 from src.service import Analysis
-from src.ui.sidebar import Settings, choice
+from src.ui.sidebar import Settings
 from src.visualizer import render_attack_paths
 
 MAX_LISTED_PATHS = 200
@@ -82,31 +82,61 @@ def render_no_data(settings: Settings, lang: str) -> None:
         st.code(settings.data.error, language=None, wrap_lines=True)
 
 
+def _paths_left(analysis: Analysis, plan: list[dict]) -> int:
+    return plan[-1]["remaining_paths_after_cut"] if plan else analysis.initial_count
+
+
 def render_kpis(analysis: Analysis, lang: str) -> None:
     if analysis.truncated:
         st.warning(t(lang, "truncated"))
-    paths, left, cuts, cost = st.columns(4)
+    recommended = analysis.recommended
+    plan = analysis.steps(recommended)
+    left_paths, exposed = _paths_left(analysis, plan), analysis.exposed_after(recommended)
+    accounts, paths, left, cuts, cost = st.columns(5)
+    with accounts.container(key="kpi_alert_accounts" if exposed else "kpi_clear_accounts"):
+        st.metric(t(lang, "kpi_exposed"), f"{analysis.exposed_before} → {exposed}", border=True)
     paths.metric(t(lang, "kpi_paths"), analysis.initial_count, border=True)
-    with left.container(key="kpi_alert" if analysis.remaining_count or analysis.truncated else "kpi_clear"):
-        st.metric(t(lang, "kpi_remaining"), analysis.remaining_count, border=True)
-    cuts.metric(t(lang, "kpi_cuts"), f"{len(analysis.plan)} / {analysis.max_cuts}", border=True)
+    with left.container(key="kpi_alert" if left_paths or analysis.truncated else "kpi_clear"):
+        st.metric(t(lang, "kpi_remaining"), left_paths, border=True)
+    cuts.metric(t(lang, "kpi_cuts"), f"{len(plan)} / {analysis.max_cuts}", border=True)
     budget = "" if analysis.max_budget is None else f" / {analysis.max_budget:g}"
-    cost.metric(t(lang, "kpi_cost"), f"{analysis.total_cost:g}{budget}", border=True)
+    total = round(sum(step["cost"] for step in plan), 2)
+    cost.metric(t(lang, "kpi_cost"), f"{total:g}{budget}", border=True)
 
-    if not analysis.plan:
+    if not analysis.reach_proven and not analysis.reach_plan:
+        st.caption(t(lang, "reach_failed"))
+    if recommended == "reach":
+        st.info(
+            t(lang, "reach_recommended", reach=exposed, shadowcut=analysis.exposed_after("shadowcut"))
+        )
+        if not analysis.reach_proven:
+            st.caption(t(lang, "reach_unproven"))
+    if not plan:
         st.warning(t(lang, "plan_empty"))
-    elif analysis.remaining_count:
-        st.warning(t(lang, "paths_left", n=analysis.remaining_count))
+    elif exposed:
+        st.warning(t(lang, "exposed_left", n=exposed))
+    elif left_paths:
+        st.warning(t(lang, "paths_left", n=left_paths))
+    if analysis.privileged:
+        with st.expander(t(lang, "privileged_title", n=len(analysis.privileged))):
+            st.caption(t(lang, "privileged_note"))
+            _table([{"node": node} for node in analysis.privileged], ["node"], lang)
 
 
 def render_threats(analysis: Analysis, lang: str) -> None:
+    recommended = analysis.recommended
+    plan = analysis.steps(recommended)
+    rows = [
+        {**step, "accounts_still_reaching": left}
+        for step, left in zip(plan, analysis.exposure[recommended])
+    ]
     with st.container(border=True, key="card_graph"):
         st.subheader(t(lang, "graph_title"))
         st.caption(t(lang, "graph_legend"))
         fig = render_attack_paths(
             analysis.initial_paths,
             analysis.target,
-            cut_edges={item["edge"] for item in analysis.plan},
+            cut_edges={item["edge"] for item in plan},
             owned_nodes=analysis.sources,
         )
         buf = io.BytesIO()
@@ -115,10 +145,13 @@ def render_threats(analysis: Analysis, lang: str) -> None:
 
     with st.container(border=True, key="card_plan"):
         st.subheader(t(lang, "plan_title"))
-        st.caption(t(lang, "plan_caption"))
+        caption = t(lang, "plan_caption")
+        if recommended == "reach":
+            caption = t(lang, "plan_caption_reach")
+        st.caption(caption)
         _table(
-            analysis.plan,
-            ["step", "edge", "relation", "cost", "remaining_paths_after_cut"],
+            rows,
+            ["step", "edge", "relation", "cost", "accounts_still_reaching", "remaining_paths_after_cut"],
             lang,
             {"edge": st.column_config.TextColumn(width="medium")},
         )
@@ -143,19 +176,38 @@ def render_threats(analysis: Analysis, lang: str) -> None:
             st.caption(t(lang, "paths_shown", shown=len(shown), total=analysis.initial_count))
 
 
+def _remember_plan(key: str) -> None:
+    st.session_state["choice_plan"] = st.session_state[key]
+
+
+def _plan_control(analysis: Analysis, lang: str) -> str:
+    """The recommended plan until the user picks another one."""
+    available = [name for name in ("reach", "shadowcut", "milp") if analysis.has_plan(name)]
+    alone = len(available) == 1
+    key = f"plan_{lang}_off" if alone else f"plan_{lang}"
+    picked = st.session_state.get("choice_plan")
+    st.session_state[key] = picked if picked in available else analysis.recommended
+    return st.segmented_control(
+        t(lang, "export_plan_title"),
+        available,
+        format_func=lambda s: t(lang, f"strategy_{s}"),
+        required=True,
+        key=key,
+        disabled=alone,
+        on_change=_remember_plan,
+        args=(key,),
+        label_visibility="collapsed",
+        width="stretch",
+        wrap=False,
+    )
+
+
 def _choose_plan(analysis: Analysis, lang: str) -> str:
     """Pick the plan that every script and report on the tab is built from."""
     no_exact = analysis.milp_plan is None
     with st.container(border=True, key="card_export_plan"):
         st.subheader(t(lang, "export_plan_title"))
-        strategy = choice(
-            "plan",
-            t(lang, "export_plan_title"),
-            ["shadowcut", "milp"],
-            lang,
-            lambda s: t(lang, f"strategy_{s}"),
-            disabled=no_exact,
-        )
+        strategy = _plan_control(analysis, lang)
         report = analysis.report(strategy)
         st.caption(
             t(
@@ -234,8 +286,8 @@ def render_remediation(analysis: Analysis, graph, is_demo: bool, lang: str) -> N
             st.code(scripts[name], language="powershell")
 
 
-def _paths_left_chart(rows: list[dict], lang: str) -> alt.Chart:
-    strategy, cuts, left = (t(lang, k) for k in ("col_strategy", "kpi_cuts", "kpi_remaining"))
+def _exposure_chart(rows: list[dict], lang: str) -> alt.Chart:
+    strategy, cuts, left = (t(lang, k) for k in ("col_strategy", "kpi_cuts", "kpi_exposed"))
     names = list(dict.fromkeys(row["name"] for row in rows))
     return (
         alt.Chart(pd.DataFrame(rows))
@@ -247,7 +299,7 @@ def _paths_left_chart(rows: list[dict], lang: str) -> alt.Chart:
                 "name:N",
                 title=None,
                 scale=alt.Scale(domain=names, range=SERIES_COLORS),
-                legend=alt.Legend(orient="bottom"),
+                legend=alt.Legend(orient="bottom", labelLimit=0),
             ),
             tooltip=[
                 alt.Tooltip("name:N", title=strategy),
@@ -283,7 +335,8 @@ def render_strategies(analysis: Analysis, graph: nx.DiGraph, lang: str) -> None:
             {**row, "strategy": t(lang, f"strategy_{row['strategy']}")}
             for row in analysis.strategies()
         ]
-        _table(rows, ["strategy", "paths_removed", "remaining_paths", "cuts", "total_cost"], lang)
+        columns = ["strategy", "accounts_reaching", "paths_removed", "remaining_paths", "cuts", "total_cost"]
+        _table(rows, columns, lang)
         if analysis.milp_plan and analysis.milp_plan["cut_edges"]:
             with st.expander(t(lang, "milp_edges")):
                 edges = [{"edge": f"{u} -> {v}"} for u, v in analysis.milp_plan["cut_edges"]]
@@ -292,20 +345,16 @@ def render_strategies(analysis: Analysis, graph: nx.DiGraph, lang: str) -> None:
     with st.container(border=True, key="card_chart"):
         st.subheader(t(lang, "chart_title"))
         # Drawn in this order, so ShadowCut stays visible where lines coincide
-        plans = {
-            "hits": analysis.hits_plan,
-            "cheapest": analysis.cheapest_plan,
-            "ml": analysis.ml_plan,
-            "shadowcut": analysis.plan,
-        }
         rows = []
-        for name, plan in plans.items():
-            left = [analysis.initial_count] + [r["remaining_paths_after_cut"] for r in plan]
+        for name in ("hits", "cheapest", "reach", "shadowcut"):
+            if name == "reach" and not (analysis.reach_plan or analysis.reach_proven):
+                continue
+            left = [analysis.exposed_before, *analysis.exposure[name]]
             left += [left[-1]] * (analysis.max_cuts + 1 - len(left))
             label = t(lang, f"strategy_{name}")
             rows += [{"name": label, "cuts": i, "left": n} for i, n in enumerate(left)]
         # Altair instead of st.line_chart: that one zooms on scroll and shows negative counts
-        st.altair_chart(_paths_left_chart(rows, lang), width="stretch")
+        st.altair_chart(_exposure_chart(rows, lang), width="stretch")
 
     with st.container(border=True, key="card_benchmark"):
         st.subheader(t(lang, "bench_title"))

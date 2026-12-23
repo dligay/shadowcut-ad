@@ -700,18 +700,56 @@ def find_optimal_milp_cuts(
     }
 
 
+def count_reaching(g: nx.DiGraph, sources, target: str, cut=()) -> int:
+    """How many of `sources` still reach `target` once the edges in `cut` are removed."""
+    if target not in g:
+        return 0
+    cut = set(cut)
+    kept = nx.subgraph_view(g, filter_edge=lambda u, v: (u, v) not in cut)
+    return len(nx.ancestors(kept, target).intersection(sources))
+
+
+def order_cuts_by_exposure(
+    g: nx.DiGraph, sources, target: str, cuts: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """
+    Order a set of cuts so that each step cuts off as many sources per unit of cost as it can,
+    and drop the cuts that change nothing: the solver stops early and may keep a spare one.
+    """
+    left = list(dict.fromkeys(cuts))
+    best = count_reaching(g, sources, target, left)
+    for edge in sorted(left, key=lambda e: -g.edges[e].get("cost", 1.0)):
+        rest = [other for other in left if other != edge]
+        if count_reaching(g, sources, target, rest) == best:
+            left = rest
+    ordered: list[tuple[str, str]] = []
+    open_now = count_reaching(g, sources, target)
+    while left:
+        after = {e: count_reaching(g, sources, target, [*ordered, e]) for e in left}
+        chosen = max(
+            left,
+            key=lambda e: ((open_now - after[e]) / max(g.edges[e].get("cost", 1.0), 1e-9), -g.edges[e].get("cost", 1.0)),
+        )
+        ordered.append(chosen)
+        left.remove(chosen)
+        open_now = after[chosen]
+    return ordered
+
+
 def find_reachability_milp_cuts(
     g: nx.DiGraph,
     sources: list[str],
     target: str = "DOMAIN_ADMINS",
-    max_budget: float = 10.0,
+    max_budget: float | None = 10.0,
     time_limit: float = MILP_TIME_LIMIT,
+    max_cuts: int | None = None,
 ) -> dict:
     """
     Exact budgeted edge blocking: minimise the number of `sources` that still reach `target`.
 
     Reachability formulation, without path enumeration, so no path limit applies:
     r[t] = 1, r[u] >= r[v] - x[u,v], sum(cost * x) <= budget, x binary, r in [0, 1].
+    `max_budget` and `max_cuts` (the number of cut edges) are limits; None means no limit.
     Immutable and protected edges get no x. Cheaper plans are preferred among equal ones, but
     only the number of open sources is proven optimal: proving the cost too can take far longer.
     "optimal" means the number of open sources is proven minimal, even if the time ran out
@@ -733,7 +771,7 @@ def find_reachability_milp_cuts(
     cuttable = [
         e for e in edges if not (g.edges[e].get("immutable") or g.edges[e].get("protected"))
     ]
-    if not cuttable or max_budget <= 0:
+    if not cuttable or (max_budget is not None and max_budget <= 0):
         return result
 
     edge_index = {edge: i for i, edge in enumerate(cuttable)}
@@ -765,16 +803,21 @@ def find_reachability_milp_cuts(
     integrality = np.zeros(num_vars)
     integrality[:num_x] = 1
 
+    constraints = [LinearConstraint(reach, lb=0.0, ub=np.inf)]
+    if max_budget is not None:
+        constraints.append(LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget) + 1e-9))
+    if max_cuts is not None:
+        cuts_row = np.zeros(num_vars)
+        cuts_row[:num_x] = 1.0
+        constraints.append(LinearConstraint(cuts_row, lb=-np.inf, ub=float(max_cuts)))
+
     solving = time.perf_counter()
     result["build_seconds"] = solving - started
     res = milp(
         c=objective,
         integrality=integrality,
         bounds=Bounds(lb=lower, ub=np.ones(num_vars)),
-        constraints=[
-            LinearConstraint(reach, lb=0.0, ub=np.inf),
-            LinearConstraint(budget_row, lb=-np.inf, ub=float(max_budget) + 1e-9),
-        ],
+        constraints=constraints,
         # an absolute gap under one source, which proves a whole number of sources minimal
         options={"time_limit": time_limit, "mip_rel_gap": 0.99 / max(len(open_sources), 1)},
     )
@@ -790,7 +833,8 @@ def find_reachability_milp_cuts(
             cut = set(result["incumbent_edges"])
             kept = nx.subgraph_view(g, filter_edge=lambda u, v: (u, v) not in cut)
             still_open = len(nx.ancestors(kept, target).intersection(open_sources))
-            affordable = costs[chosen].sum() <= max_budget + 1e-6
+            affordable = max_budget is None or costs[chosen].sum() <= max_budget + 1e-6
+            affordable = affordable and (max_cuts is None or len(chosen) <= max_cuts)
             # the tie-break adds less than 0.001 to the objective
             result["optimal"] = bool(affordable and np.ceil(result["bound"] - 2e-3) >= still_open)
         if result["optimal"]:
